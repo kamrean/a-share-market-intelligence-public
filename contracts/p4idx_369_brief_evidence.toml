@@ -1,0 +1,45 @@
+schema_version = 1
+package = "P4IDX"
+base = "f4429ed43148b0e16a960159970d60077d561479"
+branch = "stage3-369-brief-evidence"
+dependency_pr = 19
+human_merge_required = true
+repair_limit = 1
+real_requests_authorized = 0
+market_symbols = ["000001.SH", "399001.SZ", "399006.SZ"]
+optional_symbols = ["KOSPI", "SP500"]
+comparison_statuses = ["NOT_COMPARED", "MATCHED", "MISMATCH"]
+mutable = [
+  ".github/workflows/governance.yml",
+  "AGENTS.md",
+  "README.md",
+  "START_CONSTRUCTION_PROMPT.md",
+  "docs/CONSTRUCTION_LOG.md",
+  "market_intelligence/data369_daily.py",
+  "tests/governance/test_governance_data369.py",
+]
+additions = [
+  "contracts/p4idx_369_brief_evidence.toml",
+  "docs/P4IDX_369_BRIEF_EVIDENCE.md",
+  "docs/reviews/p4idx-entry.json",
+  "docs/reviews/p4idx-validation.json",
+  "docs/reviews/p4idx-review.json",
+  "docs/reviews/p4idx-release.json",
+  "market_intelligence/index_brief_369.py",
+  "tests/product/test_index_brief_369.py",
+  "tests/governance/test_governance_p4idx.py",
+  "tools/governance_p4idx.py",
+]
+attestations = [
+  "docs/reviews/p4idx-validation.json",
+  "docs/reviews/p4idx-review.json",
+  "docs/reviews/p4idx-release.json",
+]
+
+[work]
+objective = "Connect the 369 three-index daily archive adapter into the core market evidence gate and three-part daily_brief offline, using one unified schema that supports local private SQLite normalized closes for return computation, explicit NOT_COMPARED publisher-comparison labeling, and sanitized level-free public receipts."
+scope = "Exact three required A-share benchmarks (000001.SH, 399001.SZ, 399006.SZ) across two explicit consecutive completed exchange sessions. Extend data369_daily.py compatibly to emit validated normalized session closes alongside ArchiveDiagnostic when a window is complete. Implement IndexDailyBar, external SQLite persistence (index_daily_bars via store.external_path), three-state market gate evaluation (obtained+NOT_COMPARED, missing, conflicting), deterministic Publication Guard blocking on missing or conflicting core benchmarks, three-part daily_brief rendering, and public receipt sanitization."
+data = "Carry forward the verified 2026-12-01 local 369 observation closeout record in docs/CONSTRUCTION_LOG.md without index levels or return reconstruction. All tests and CI in this package use authored synthetic inputs only. Real network requests, API key reads, model calls, Telegram delivery, scheduled runs, trading, and VPS remain disabled. Optional KOSPI and SP500 absence degrades optional context without blocking eligible A-share core evidence; unavailable net flow remains explicitly labeled unavailable and is never zero-filled."
+validation = "Verify all three states end-to-end on authored inputs and external temporary SQLite stores: (1) 6/6 obtained closes compute exact previous_close, latest_close, change_points, and change_pct while preserving official_comparison=NOT_COMPARED in report Part 2 and stripping numeric levels in sanitized receipts; (2) missing or stale session closes block the market gate and Publication Guard without fabricating values; (3) intra-response or cross-capture conflicting closes block with explicit conflict reasons. Pin test_governance_data369.py workflow comparison to merged PR19 (f4429ed43148b0e16a960159970d60077d561479). Switch only the three offline governance CLI steps in .github/workflows/governance.yml."
+closeout = "Preserve all historical receipts, external quota ledgers, and immutable PR19 files outside mutable. Keep live MVP end-to-end run count at 0/3 in this offline package. Require independent Entry/Prompt Auditor, independent read-only Reviewer, separate Release Checker, exact-head Ubuntu/Windows CI, and human merge."
+rollback = "Standard reviewed revert on the protected human-merge path; no live runtime, credential, or external store state is mutated."

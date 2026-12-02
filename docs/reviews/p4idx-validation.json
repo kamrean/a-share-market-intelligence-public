@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "package": "P4IDX",
+  "snapshot_id": "36a4328d6c03ef94c123d3bc78e467280b4127da7fd91f370352db9c51904e55",
+  "role": "builder_validation",
+  "verdict": "PASS",
+  "agent_id": "coordinator",
+  "source_requests": 0,
+  "live_index_count": 0,
+  "dated_run_count": 0,
+  "product_total": 1038,
+  "product_skips": 1,
+  "governance_total": 104,
+  "focused_product": 24
+}

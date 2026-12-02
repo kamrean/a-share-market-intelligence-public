@@ -122,32 +122,33 @@ def _check_json_depth(text):
 
 
 def inspect_archive(body, symbol, sessions, as_of):
-    """Check an injected archive response against its exact requested window.
+    """Check an injected archive response without returning any levels."""
+    return parse_archive_window(body, symbol, sessions, as_of)[0]
 
-    Date freshness is relative to the caller's expected session, not proof of
-    publication/finality. The provider body is never returned or persisted.
-    """
+
+def parse_archive_window(body, symbol, sessions, as_of) -> tuple[ArchiveDiagnostic, dict[str, Decimal]]:
+    """Return normalized closes only for a complete caller-supplied window."""
     _window(symbol, sessions, as_of)
     if type(body) is not bytes or not 0 < len(body) <= MAX_BODY_BYTES:
-        return ArchiveDiagnostic("invalid_body", missing_sessions=sessions)
+        return ArchiveDiagnostic("invalid_body", missing_sessions=sessions), {}
     try:
         text = body.decode("utf-8")
         _check_json_depth(text)
         envelope = json.loads(text, object_pairs_hook=_unique_pairs,
                               parse_float=_decimal, parse_constant=_nonfinite)
     except (ValueError, InvalidOperation, RecursionError):
-        return ArchiveDiagnostic("invalid_json", missing_sessions=sessions)
+        return ArchiveDiagnostic("invalid_json", missing_sessions=sessions), {}
     if (type(envelope) is not dict or type(envelope.get("code")) is not int
             or envelope["code"] != SUCCESS_CODE or type(envelope.get("data")) is not dict):
-        return ArchiveDiagnostic("invalid_envelope", missing_sessions=sessions)
+        return ArchiveDiagnostic("invalid_envelope", missing_sessions=sessions), {}
     data = envelope["data"]
     if data.get("code") != SYMBOLS[symbol]:
-        return ArchiveDiagnostic("wrong_symbol", missing_sessions=sessions)
+        return ArchiveDiagnostic("wrong_symbol", missing_sessions=sessions), {}
     if data.get("adjust") != "none":
-        return ArchiveDiagnostic("wrong_adjustment", missing_sessions=sessions)
+        return ArchiveDiagnostic("wrong_adjustment", missing_sessions=sessions), {}
     rows = data.get("rows")
     if type(rows) is not list or len(rows) > MAX_ROWS:
-        return ArchiveDiagnostic("invalid_rows", missing_sessions=sessions)
+        return ArchiveDiagnostic("invalid_rows", missing_sessions=sessions), {}
 
     dated = {day: [] for day in sessions}
     rejected = 0
@@ -157,22 +158,24 @@ def inspect_archive(body, symbol, sessions, as_of):
             continue
         value = row.get("close")
         if (set(row) - {"date", "close", "code"} or row.get("code", SYMBOLS[symbol]) != SYMBOLS[symbol]
-                or type(value) not in (int, Decimal) or not 0 < value <= 1_000_000_000):
+                or type(value) not in (int, Decimal) or not Decimal("1e-30") <= value <= 1_000_000_000):
             dated[row["date"]].append(None)
         else:
-            dated[row["date"]].append(value)
+            dated[row["date"]].append(Decimal(str(value)) if isinstance(value, int) else value)
 
-    accepted, duplicates, conflicts = set(), 0, 0
+    accepted, duplicates, conflicts = {}, 0, 0
     for day, values in dated.items():
         if not values:
             continue
-        if None in values:
+        valid = [value for value in values if value is not None]
+        if len(set(valid)) > 1:
+            conflicts += len(valid)
+            rejected += len(values) - len(valid)
+        elif None in values:
             rejected += len(values)
-        elif len(set(values)) != 1:
-            conflicts += len(values)
         else:
-            accepted.add(day)
-            duplicates += len(values) - 1
+            accepted[day] = valid[0]
+            duplicates += len(valid) - 1
 
     missing = tuple(day for day in sessions if day not in accepted)
     if rejected or conflicts:
@@ -185,4 +188,5 @@ def inspect_archive(body, symbol, sessions, as_of):
         status = "missing_previous_close"
     else:
         status = "complete_window"
-    return ArchiveDiagnostic(status, len(accepted), duplicates, conflicts, rejected, missing)
+    diagnostic = ArchiveDiagnostic(status, len(accepted), duplicates, conflicts, rejected, missing)
+    return diagnostic, accepted if status == "complete_window" else {}

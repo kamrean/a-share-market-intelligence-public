@@ -2031,3 +2031,56 @@ CI-only repair: cap structural JSON nesting at 32 before decoding, retain
 the original regression, and check the 32/33 boundary and escaped string
 literals. The prior commit and remote result remain historical evidence.
 This repair opens no operation, credential, model or publishing permission.
+
+### 2026-12-01: 369 post-close observation (local closeout)
+
+At `2026-12-01T07:38:13.591892+00:00`, the operator ran the separately
+released `369-archive-20261130` verification. Pass 1 ended `COMPLETE`:
+four requests attempted (one batch watermark check, then one daily-range
+request per index). The operator's summary matched the local sanitized
+receipt (SHA-256: `a80167673963867d3c5dd072b924d716610ab8fe3770e18c5c696a888f6bd41f`).
+
+| 369 index | Watermark | 2026-11-27 close | 2026-11-30 close |
+| --- | --- | --- | --- |
+| Shanghai Composite (`sh000001`) | READY | OBTAINED | OBTAINED |
+| Shenzhen Component (`sz399001`) | READY | OBTAINED | OBTAINED |
+| ChiNext (`sz399006`) | READY | OBTAINED | OBTAINED |
+
+Provider archive cells obtained: **6/6**; missing: 0; conflicting: 0;
+duplicate rows: 0. Official publisher comparisons: **0/6** (`NOT_COMPARED`
+for every cell). The receipt contains outcomes, not index levels; it cannot
+reconstruct returns or establish agreement with the publishers. These are
+historical closes, not December 1 intraday quotes.
+
+All six cells were obtained in one pass, so the operation is closed: no
+further requests. This was not an end-to-end research run and does not
+enable routine collection or change the MVP acceptance counts.
+
+### P4IDX: 369 Three-Index Daily Brief Evidence Check
+
+P4IDX starts from human-merged PR #19. Authored responses exercise one bar
+schema for private SQLite storage and local return computation. The public
+receipt retains coverage, gate outcomes and comparison labels while omitting
+levels and returns. Missing or conflicting required evidence blocks the brief.
+Optional foreign context is degraded and flow is unavailable. The dated
+end-to-end live run count remains 0/3 and runtime permissions are closed.
+
+Independent Reviewer `01a23450-6392-7b60-a6e5-a595218c52ed` returned BLOCK on
+snapshot `5597e2aa332fe04d28f5efc838ac3e16857c13015e0ff855a14cceef6d97caf3`.
+The single R1 repair checks sessions, retrieval cutoffs and required benchmarks,
+and bounds closes with 100-digit return precision. Mixed rows retain conflict evidence.
+External SQLite regressions exercise missing, stale and conflicting windows.
+
+Independent Re-Reviewer `01a23462-6c10-7062-ba15-2371296995f2` returned a second
+BLOCK on snapshot `9682fd43704d6e0fc760fa49221aea69a7a1eb59bfec2c56d08c04d556d9bc87`.
+After explicit operator escalation and authorization for one bounded two-item R2
+repair without contract expansion, `IndexBarStore.put_bars` preserves the earliest
+`retrieved_at` across insertion orders and `data369_daily.py` aligns its close
+lower bound to `1e-30` so sub-minimum rows return `rejected_window` diagnostics.
+
+Independent Reviewer `01a234db-7474-7251-90fd-429425cab432` returned BLOCK on
+snapshot `edc6d9917354dd96ccd15de33977f8dc74312f92a1d8560aa15153c7f9f41d13`.
+Following explicit operator authorization for the final two-item closeout polish,
+`IndexBarStore.put_bars` now uses a single atomic SQLite `ON CONFLICT DO UPDATE`
+keyed by canonical `retrieved_utc`, and `evaluate_369_market` requires an explicit
+`Calendar` so skipped or stale session pairs are always rejected.

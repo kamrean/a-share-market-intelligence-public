@@ -1,4 +1,23 @@
-# P4KEY: Zero-cost 369 archive candidate
+# P4IDX — 369 Three-Index Daily Brief Evidence Check
+
+Start at human-merged PR #19 (`f4429ed43148b0e16a960159970d60077d561479`) on
+`stage3-369-brief-evidence`. Read Blueprint v1, the frozen
+`contracts/p4idx_369_brief_evidence.toml` and `docs/P4IDX_369_BRIEF_EVIDENCE.md`.
+The independent Entry/Prompt Auditor PASS is in `docs/reviews/p4idx-entry.json`.
+
+Use authored responses for the two-session, three-index window. Keep normalized
+closes and local brief output private. The public receipt records coverage,
+gate reasons and official comparison status without market levels or returns.
+All runtime permissions are closed. The dated live MVP run count is 0/3.
+
+Run both offline suites and the P4IDX scope checks. Freeze the staged snapshot
+before independent read-only review and separate release checking. Record
+only the named attestations after freeze. Exact-head Ubuntu and Windows CI
+and human merge are required.
+
+## Historical P4KEY entry (merged)
+
+### P4KEY: Zero-cost 369 archive candidate
 
 Start from human-merged PR #18 at 12ee586. Read Blueprint v1 and
 contracts/p4key_369_index_readiness.toml, then

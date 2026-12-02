@@ -29,7 +29,7 @@ class P4KeyGovernanceTests(unittest.TestCase):
 
     def test_only_three_offline_ci_commands_change(self):
         base = gate.g.git(ROOT, "show", f"{gate.BASE}:{gate.WORKFLOW}")
-        current = (ROOT / gate.WORKFLOW).read_text(encoding="utf-8")
+        current = gate.g.git(ROOT, "show", f"f4429ed43148b0e16a960159970d60077d561479:{gate.WORKFLOW}")
         gate._workflow(base, current)
         with self.assertRaises(gate.g.Block):
             gate._workflow(base, current.replace("contents: read", "contents: write"))

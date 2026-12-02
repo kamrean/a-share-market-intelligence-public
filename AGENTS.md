@@ -1,6 +1,15 @@
 # Project Work Rules
 
-## P4KEY Source Candidate
+## P4IDX 369 Three-Index Daily Brief Evidence
+
+Read START_CONSTRUCTION_PROMPT.md and the frozen P4IDX contract. Use authored
+inputs and external temporary SQLite stores for offline validation. Preserve
+historical receipts and quota ledgers. All prior source allowances are closed.
+Real requests, credential access, model calls, Telegram, scheduled runs,
+trading and VPS are outside this package. Freeze the validated candidate for
+independent review and release, then require exact-head CI and human merge.
+
+## Historical P4KEY Source Candidate (Merged)
 
 Read START_CONSTRUCTION_PROMPT.md and the named P4KEY contract. Zero-cost
 registration/key eligibility does not open runtime. This package is offline:
