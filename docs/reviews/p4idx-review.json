@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "package": "P4IDX",
+  "snapshot_id": "36a4328d6c03ef94c123d3bc78e467280b4127da7fd91f370352db9c51904e55",
+  "role": "reviewer",
+  "verdict": "PASS",
+  "agent_id": "01a235f5-0a7c-7920-bd34-ce98aaeb0070",
+  "read_only": true,
+  "findings": [],
+  "validation_sha256": "8c47efc38b1e363a14f83b5b42f6a5ce8c10a56286cb7eb590fb5209e144765c"
+}

@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "package": "P4IDX",
+  "snapshot_id": "36a4328d6c03ef94c123d3bc78e467280b4127da7fd91f370352db9c51904e55",
+  "role": "release_checker",
+  "verdict": "LOCAL_READY_FOR_PR",
+  "agent_id": "01a235f9-c1da-7301-8bdb-fd3df7ea927f",
+  "read_only": true,
+  "human_merge_required": true,
+  "runtime_authority": false,
+  "remote_ci": "NOT_RUN_AT_SNAPSHOT",
+  "review_sha256": "1fe7344ccd30998588cbe47b3a6392da15834cbfe1a597669c03fa7ec14b9154"
+}

@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "package": "P4IDX",
+  "role": "entry_and_prompt_auditor",
+  "agent_id": "01a231cf-c49a-7150-a69d-adb8c98d40f6",
+  "verdict": "PASS",
+  "planning_sha256": "f894ae42038249e53dbcca2ef733eeaae12474907c8833691009f750e05540e9",
+  "runtime_authority": false
+}
