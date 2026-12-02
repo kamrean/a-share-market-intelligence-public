@@ -1,0 +1,43 @@
+schema_version = 1
+package = "P4NEWS"
+base = "134591e7621801228981ffacf507d92f420c0141"
+branch = "stage4-primary-news-brief"
+dependency_pr = 20
+human_merge_required = true
+repair_limit = 1
+real_requests_authorized = 0
+primary_news_source = "fed_press"
+feed_url = "https://www.federalreserve.gov/feeds/press_monetary.xml"
+allowed_item_prefix = "https://www.federalreserve.gov/newsevents/pressreleases/"
+mutable = [
+  ".github/workflows/governance.yml",
+  "AGENTS.md",
+  "README.md",
+  "START_CONSTRUCTION_PROMPT.md",
+  "docs/CONSTRUCTION_LOG.md",
+]
+additions = [
+  "contracts/p4news_primary_news_brief.toml",
+  "docs/P4NEWS_PRIMARY_NEWS_BRIEF.md",
+  "docs/reviews/p4news-entry.json",
+  "docs/reviews/p4news-validation.json",
+  "docs/reviews/p4news-review.json",
+  "docs/reviews/p4news-release.json",
+  "market_intelligence/primary_news_brief.py",
+  "tests/product/test_primary_news_brief.py",
+  "tests/governance/test_governance_p4news.py",
+  "tools/governance_p4news.py",
+]
+attestations = [
+  "docs/reviews/p4news-validation.json",
+  "docs/reviews/p4news-review.json",
+  "docs/reviews/p4news-release.json",
+]
+
+[work]
+objective = "Implement a lean, single-module primary news RSS parser, external SQLite metadata store, news evidence gate, and Part 1 integration into the existing three-part daily_brief offline, with level-and-text-free sanitized public receipts."
+scope = "Target Federal Reserve Board monetary policy RSS metadata (fed_press, https://www.federalreserve.gov/feeds/press_monetary.xml, attributed titles, HTTPS item URLs under https://www.federalreserve.gov/newsevents/pressreleases/, and timezone-aware publication timestamps only; no article body fetch). Implement PrimaryNewsItem, parse_primary_rss (UTF-8, XXE/DOCTYPE rejection, standard RSS 2.0 compatible with extension elements like atom:link, deduplication, and unmasked conflict counting), PrimaryNewsStore (external SQLite via store.external_path with single atomic ON CONFLICT DO UPDATE preserving earliest retrieved_utc), evaluate_primary_news (fresh PASS, honest empty_day PASS, stale exclusion, conflict BLOCK, as_of cutoff enforcement), render_combined_daily_brief composing Part 1 news with existing index_brief_369.render_369_daily_brief, and sanitize_news_receipt omitting titles and URLs."
+data = "All tests and CI in this package use authored synthetic RSS XML inputs and external temporary SQLite stores only. Zero real HTTP requests, API key reads, model calls, Telegram delivery, scheduled runs, trading, or VPS operations are authorized. Do not copy live feed text into Git fixtures. Preserve all historical receipts, PR #20 code, and external quota ledgers unchanged."
+validation = "Verify end-to-end through external temporary SQLite stores: (1) fresh Tier-A items parse cleanly (including RSS extension elements like atom:link), deduplicate identically, preserve earliest retrieved_utc regardless of insertion order, and render Part 1 + Part 2 + Part 3 via render_combined_daily_brief while sanitize_news_receipt strips all titles and URLs; (2) empty material-news days pass with explicit empty_day disclosure and no fabricated items; (3) intra-feed conflicts (including mixed with invalid items) and cross-capture SQLite conflicts block the news gate and Publication Guard; (4) XXE/DOCTYPE, invalid XML, post-as_of captures, mixed run_mode, and in-checkout DB paths fail closed. Audit strictly within this single-application offline contract scope; switch only the three offline governance CLI steps in .github/workflows/governance.yml."
+closeout = "Keep live primary-news verification at 0/1 and dated end-to-end live MVP runs at 0/3 until a separate operator-authorized live observation runs. Require independent Entry/Prompt Auditor, independent read-only Reviewer, separate Release Checker, exact-head Ubuntu/Windows CI, and human merge."
+rollback = "Standard reviewed revert on the protected human-merge path; no live runtime, credential, or external store state is mutated."

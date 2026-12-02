@@ -1,13 +1,19 @@
 # Project Work Rules
 
-## P4IDX 369 Three-Index Daily Brief Evidence
+## P4NEWS Primary News Daily Brief
 
-Read START_CONSTRUCTION_PROMPT.md and the frozen P4IDX contract. Use authored
-inputs and external temporary SQLite stores for offline validation. Preserve
-historical receipts and quota ledgers. All prior source allowances are closed.
-Real requests, credential access, model calls, Telegram, scheduled runs,
-trading and VPS are outside this package. Freeze the validated candidate for
-independent review and release, then require exact-head CI and human merge.
+Start from human-merged PR #20 (`134591e`). Read `START_CONSTRUCTION_PROMPT.md`
+and the frozen P4NEWS contract. Use authored RSS inputs and external temporary
+SQLite stores. Live primary-news verification is 0/1 and dated end-to-end live
+runs are 0/3. Preserve historical receipts and quota ledgers. Real requests,
+credential access, model calls, Telegram, scheduled runs, trading and VPS remain
+closed. The validated snapshot requires independent review, separate release
+checking, exact-head CI and human merge.
+
+## Historical P4IDX 369 Three-Index Daily Brief Evidence (Merged)
+
+Preserve the P4IDX contract, three-index implementation and historical receipts.
+All prior source allowances are closed.
 
 ## Historical P4KEY Source Candidate (Merged)
 

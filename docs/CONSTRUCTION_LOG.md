@@ -2084,3 +2084,78 @@ Following explicit operator authorization for the final two-item closeout polish
 `IndexBarStore.put_bars` now uses a single atomic SQLite `ON CONFLICT DO UPDATE`
 keyed by canonical `retrieved_utc`, and `evaluate_369_market` requires an explicit
 `Calendar` so skipped or stale session pairs are always rejected.
+
+### P4NEWS Primary News Daily Brief
+
+PR #20 (`134591e`) was human-merged with the P4IDX three-index evidence gate and
+local brief. P4NEWS starts from that merge on `stage4-primary-news-brief`. The
+independent Entry/Prompt Auditor PASS binds the frozen P4NEWS contract. See the
+[entry receipt](reviews/p4news-entry.json).
+
+P4NEWS uses authored Federal Reserve RSS metadata and external temporary SQLite
+stores to exercise Part 1 with the existing market and sector parts. Publication
+requires an eligible market window and a news assessment that passes, including
+explicit disclosure for an empty fresh-news window. Public news receipts retain
+status, counts and digests. See the [package notes](P4NEWS_PRIMARY_NEWS_BRIEF.md).
+
+Live primary-news verification remains 0/1 and dated end-to-end live runs remain
+0/3. Real requests, credential access, model calls, Telegram, scheduled runs,
+trading and VPS remain closed. Independent read-only review, separate release
+checking, exact-head Ubuntu and Windows CI, and human merge follow the validated
+candidate freeze.
+
+Independent Reviewer `01a23631-6f5b-7d71-ac54-f444cde2f846` returned BLOCK on
+snapshot `95acb273a60ad4333787a4ab92a8a6892d15a28f950eaaed05b7aa845a404b49`.
+The single R1 repair binds `retrieved_at` onto parse diagnostics and requires a
+timely `empty_feed` diagnostic or captured items before disclosing an empty day,
+enforces matching `run_mode`, `as_of` and row invariants in `render_combined_daily_brief`,
+and rejects dot-segment or encoded path traversal on item URLs.
+
+Independent Re-Reviewer `01a23641-3dde-7c90-a5a5-775bb01199be` returned a second
+BLOCK on snapshot `f6c9fd5209df851b0081e8490b8bbe094cdeb96f6346b4069fb0200cf99f0191`.
+Following explicit operator escalation and authorization for one bounded five-item
+R2 repair without contract expansion, `NewsParseDiagnostic` carries `run_mode`,
+`evaluate_primary_news` requires in-window capture freshness even with stale stored
+items, `_validate_url` rejects control characters and recursively percent-decoded
+traversal, `render_combined_daily_brief` enforces `max_age_seconds` and unique URLs,
+and `sanitize_news_receipt` allowlists `reasons` and rejects `live_verified=True`.
+
+Independent Re-Reviewer `01a23652-93f9-7d72-9189-8702ae094441` returned BLOCK on
+snapshot `201383706b67d45b1dd412b587532bb538ce3151345ebc64b67c2d7ecc255286`.
+Following explicit operator authorization for the final six-item closeout polish,
+`NewsParseDiagnostic` binds `accepted_digests`, empty-day disclosure blocks when
+`rejected_items > 0`, `diagnostic.run_mode` must always match `run_mode`, RSS link
+parsing strips only ASCII spaces before URL validation, and `sanitize_news_receipt`
+validates `fresh_items` fields and copies `reasons`. Closeout re-review
+`01a2367c-e345-7d90-bd85-c76b684de25b` noted two remaining edge cases on items 1
+and 5 (unmatched `parsed` diagnostic digests alongside a recent stale retrieval,
+and missing `ALLOWED_ITEM_PREFIX` check in `sanitize_news_receipt`), and review
+`01a23687-1eec-7520-aa7a-9b5a9780a9a2` flagged missing RSS `version="2.0"`/channel
+title rejection and contradictory conflict fields on passing renderer inputs, and
+`01a2368e-3495-72e3-bf0f-3565faec6006` flagged empty trailing `#` fragments splitting
+article identity, and `01a23697-896c-7003-b645-5851fbf13ef1` flagged non-ASCII URL
+controls/spaces and fragment conflicts alongside unrelated fresh items; `_validate_url`
+now restricts URLs to printable ASCII excluding `?`, `#`, `%`, `\` and `//`, and
+fragment collisions raise `conflicting_feed` to block the entire brief. Review
+`01a2369f-cf4c-78b3-93d8-ba21098cafa3` flagged a malformed copy tainting a second
+capture's conflicting title when another fresh item is present, and review
+`01a236ad-6a25-73c0-8e39-10c93b7e015c` noted omitting `frag_tainted` from
+`tainted_digests`, and review `01a236b4-e55e-7d31-8daa-086bfecc7099` noted
+retaining `tainted_digests` across captures in both orders; `PrimaryNewsStore`
+now persists `primary_news_taints` keyed by `(url_digest, run_mode)` with earliest
+`retrieved_utc` and `evaluate_primary_news` checks stored `tainted_digests`. Review
+`01a23771-0470-75c1-a6f1-0696cbcde12d` noted persisting intra-feed conflicting URL
+digests and consuming one-shot `tainted_digests` iterators once, and review
+`01a23779-0d8c-7440-a5e0-a8d16ce6820b` noted counting persisted conflicts even when
+subsequent captures are empty or contain only unrelated URLs, and review
+`01a23782-25c4-7ca0-8407-a07efb396591` noted separating confirmed `conflict_digests`
+from rejected-item `tainted_digests` so unrelated malformed items preserve PASS on
+SQLite round trips, and review `01a2378b-d2d6-7fd0-b35c-e5314e43397a` noted checking `?` only before `#` when
+recording fragment taints (`#section?detail`), and review
+`01a23793-ca32-7a42-ac39-54993ee42dce` noted SQLite reload of a partial feed
+without a diagnostic; empty-day publication now always requires a fresh qualifying
+zero-rejection diagnostic (`empty_feed` or matching `parsed`), and review
+`01a2379b-2a83-7f92-9956-1eefc137750a`, `01a237a2-5a18-7072-9ce1-f24b7dcffe21`,
+and `01a237aa-5cd4-7823-87d6-a225765a195c` confirmed zero product defects; every
+SQLite persistence test (including `upsert.sqlite3`) now verifies loading through
+a fresh reopened `PrimaryNewsStore` connection after writer closure.
