@@ -53,11 +53,17 @@ brief. Missing or conflicting required index evidence blocks rendering. Public
 receipts preserve coverage and official comparison labels. See the
 [P4IDX evidence package](docs/P4IDX_369_BRIEF_EVIDENCE.md).
 
-P4NEWS adds authored Federal Reserve RSS metadata to Part 1 of that brief.
-An empty fresh-news window is disclosed and conflicting evidence blocks
-publication. News titles and URLs stay in the local brief, and public receipts
-carry counts, status and digests. Live primary-news verification remains 0/1
-and dated end-to-end live runs remain 0/3. Real requests, credential access,
+P4NEWS was human-merged in PR #21 (`134db7f`). It adds authored Federal Reserve
+RSS metadata to Part 1 of that brief with text-free public receipts.
+
+P4MULTI extends the offline Part 1 news pipeline to six free no-key sources
+(`fed_press`, `bls_macro`, `hkex_news`, `nvidia_ir`, `sec_edgar`,
+`cninfo_disclosure`) with external SQLite persistence, per-source honest
+degradation, hard conflict blocking and text-free public receipts. Any
+individual live news source is abandoned after at most three failed onboarding
+attempts. See the [P4MULTI multi-source notes](docs/P4MULTI_NEWS_SOURCES.md).
+Live primary-news verification remains 0/1 and dated end-to-end live runs
+remain 0/3. Real requests, credential access,
 model calls, Telegram, scheduled runs, trading and VPS remain closed. See the
 [P4NEWS package](docs/P4NEWS_PRIMARY_NEWS_BRIEF.md).
 

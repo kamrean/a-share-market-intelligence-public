@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "package": "P4MULTI",
+  "role": "entry_and_prompt_auditor",
+  "agent_id": "01a23b0f-fbd1-7a12-ae42-f72723dac9b5",
+  "verdict": "PASS",
+  "planning_sha256": "2b5f94d72c061c779d80a4382e6d8b81f1b93a720680e186d26b47b195b0f924",
+  "runtime_authority": false
+}

@@ -1,14 +1,21 @@
 # Project Work Rules
 
-## P4NEWS Primary News Daily Brief
+## P4MULTI Multi-Source Primary News Matrix
 
-Start from human-merged PR #20 (`134591e`). Read `START_CONSTRUCTION_PROMPT.md`
-and the frozen P4NEWS contract. Use authored RSS inputs and external temporary
-SQLite stores. Live primary-news verification is 0/1 and dated end-to-end live
-runs are 0/3. Preserve historical receipts and quota ledgers. Real requests,
-credential access, model calls, Telegram, scheduled runs, trading and VPS remain
-closed. The validated snapshot requires independent review, separate release
-checking, exact-head CI and human merge.
+Start from human-merged PR #21 (`134db7f`). Read `START_CONSTRUCTION_PROMPT.md`
+and the frozen P4MULTI contract. Use authored RSS/JSON payloads and external
+temporary SQLite stores. Live primary-news verification is 0/1 and dated
+end-to-end live runs are 0/3. Any individual live news source is dropped after
+at most 3 failed onboarding attempts (`per_source_max_attempts = 3`). Preserve
+historical receipts, PR #21 code and quota ledgers. Real requests, credential
+access, model calls, Telegram, scheduled runs, trading and VPS remain closed.
+The validated snapshot requires independent review, separate release checking,
+exact-head CI and human merge.
+
+## Historical P4NEWS Primary News Daily Brief (Merged)
+
+Preserve the P4NEWS contract, `primary_news_brief.py` implementation and
+historical receipts. All prior source allowances remain closed.
 
 ## Historical P4IDX 369 Three-Index Daily Brief Evidence (Merged)
 

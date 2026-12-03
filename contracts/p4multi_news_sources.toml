@@ -1,0 +1,49 @@
+schema_version = 1
+package = "P4MULTI"
+base = "134db7f56547f4a161f4e9597e5612fe1aabd6e5"
+branch = "stage5-multi-source-news"
+dependency_pr = 21
+human_merge_required = true
+repair_limit = 1
+real_requests_authorized = 0
+per_source_max_attempts = 3
+sources = [
+  "fed_press",
+  "bls_macro",
+  "hkex_news",
+  "nvidia_ir",
+  "sec_edgar",
+  "cninfo_disclosure",
+]
+mutable = [
+  ".github/workflows/governance.yml",
+  "AGENTS.md",
+  "README.md",
+  "START_CONSTRUCTION_PROMPT.md",
+  "docs/CONSTRUCTION_LOG.md",
+]
+additions = [
+  "contracts/p4multi_news_sources.toml",
+  "docs/P4MULTI_NEWS_SOURCES.md",
+  "docs/reviews/p4multi-entry.json",
+  "docs/reviews/p4multi-validation.json",
+  "docs/reviews/p4multi-review.json",
+  "docs/reviews/p4multi-release.json",
+  "market_intelligence/multi_source_news.py",
+  "tests/product/test_multi_source_news.py",
+  "tests/governance/test_governance_p4multi.py",
+  "tools/governance_p4multi.py",
+]
+attestations = [
+  "docs/reviews/p4multi-validation.json",
+  "docs/reviews/p4multi-review.json",
+  "docs/reviews/p4multi-release.json",
+]
+
+[work]
+objective = "Extend the offline Part 1 primary news pipeline to a six-source free no-key registry (fed_press, bls_macro, hkex_news, nvidia_ir, sec_edgar, cninfo_disclosure) with uniform external SQLite persistence, per-source honest degradation, hard conflict blocking, grouped Part 1 brief rendering, and text-free sanitized public receipts."
+scope = "Keep primary_news_brief.py untouched for PR #21 immutability. Add single-module market_intelligence/multi_source_news.py defining SOURCE_REGISTRY and SourcedNewsItem plus three stdlib offline parsers: parse_source_rss (strict RSS 2.0 for fed_press, bls_macro, hkex_news with allowlisted sc_lang query, and nvidia_ir), parse_sec_edgar_submissions (SEC data.sec.gov columnar JSON filtered to 8-K/10-Q/10-K/6-K/20-F), and parse_cninfo_announcements (CNINFO JSON announcements with 13-digit ms timestamp to UTC, stripped <em> highlight only, and static PDF metadata URL). Provide MultiSourceNewsStore (external SQLite via store.external_path with earliest retrieved_utc upsert and separate (source_id, url_digest, run_mode, confirmed) taint/conflict rows), evaluate_multi_source_news (hard BLOCK on any conflict across sources; PASS with explicit per-source empty_day/degraded disclosure when at least one source qualifies and zero conflicts occur; BLOCK when no source qualifies), render_multi_source_daily_brief (grouped Part 1 composed with render_369_daily_brief), and sanitize_multi_news_receipt (text/URL-free per-source counts, allowlisted reasons, and SHA-256 digests). Document the operator circuit-breaker rule: drop any individual live news source after at most 3 failed onboarding attempts."
+data = "All tests and CI use authored synthetic RSS XML and JSON inputs with external temporary SQLite stores only. Zero real HTTP requests, API key reads, model calls, Telegram delivery, scheduled runs, trading, or VPS operations are authorized. Never copy live feed payloads into Git fixtures. Preserve all historical receipts, PR #21 files, and external quota ledgers unchanged."
+validation = "Verify end-to-end through external temporary SQLite stores (always closing writer connections and reopening fresh reader connections before loading): (1) all six sources parse cleanly from authored RSS/JSON payloads, preserve earliest retrieved_utc in both insertion orders, and render grouped Part 1 + Part 2 + Part 3 via render_multi_source_daily_brief while sanitize_multi_news_receipt omits all titles, URLs, and raw payloads; (2) partial-source degradation and qualifying zero-rejection empty days disclose per-source status honestly without fabricating items; (3) intra-feed, cross-capture, and persisted confirmed conflicts on any source hard-block publication; (4) XXE/DOCTYPE, invalid JSON/XML, unsafe URLs, post-as_of captures, mixed run_mode, and in-checkout DB paths fail closed. Audit strictly within this single-application offline contract scope; switch only the three offline governance CLI steps in .github/workflows/governance.yml."
+closeout = "Keep live primary-news verification at 0/1 and dated end-to-end live MVP runs at 0/3 until a separate operator-authorized live observation runs. Require independent Entry/Prompt Auditor, independent read-only Reviewer, separate Release Checker, exact-head Ubuntu/Windows CI, and human merge."
+rollback = "Standard reviewed revert on the protected human-merge path; no live runtime, credential, or external store state is mutated."
