@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "package": "P4MULTI",
+  "snapshot_id": "6941f7e98cae46aff40fce7d7635f83ce6f5c07ee90ef06b0aeabbc716bb18b3",
+  "role": "release_checker",
+  "agent_id": "01a23b3e-b760-7c12-8c5c-e21b114bbdc3",
+  "verdict": "LOCAL_READY_FOR_PR",
+  "read_only": true,
+  "human_merge_required": true,
+  "runtime_authority": false,
+  "remote_ci": "NOT_RUN_AT_SNAPSHOT",
+  "review_sha256": "0d6f90b50045b1688a42ece3b586140f6706bb14c620bac0f304e1fbb25abbaf"
+}

@@ -2159,3 +2159,46 @@ zero-rejection diagnostic (`empty_feed` or matching `parsed`), and review
 and `01a237aa-5cd4-7823-87d6-a225765a195c` confirmed zero product defects; every
 SQLite persistence test (including `upsert.sqlite3`) now verifies loading through
 a fresh reopened `PrimaryNewsStore` connection after writer closure.
+
+### P4MULTI Multi-Source Primary News Matrix
+
+PR #21 (`134db7f`) was human-merged with the P4NEWS Federal Reserve primary news
+integration. P4MULTI starts from that merge on `stage5-multi-source-news`. The
+independent Entry/Prompt Auditor PASS (`01a23b0f-fbd1-7a12-ae42-f72723dac9b5`)
+binds the frozen P4MULTI contract. See the [entry receipt](reviews/p4multi-entry.json).
+
+P4MULTI adds `market_intelligence/multi_source_news.py` covering six free no-key
+sources (`fed_press`, `bls_macro`, `hkex_news`, `nvidia_ir`, `sec_edgar`,
+`cninfo_disclosure`) via stdlib RSS 2.0, SEC EDGAR submissions JSON, and CNINFO
+announcement JSON parsers, external SQLite persistence with separated confirmed
+conflicts and rejected-item taints, hard conflict blocking, per-source honest
+degradation, grouped Part 1 brief rendering, and text-free public receipts. The
+contract records the operator per-source circuit breaker (`per_source_max_attempts = 3`):
+any individual live source failing after at most three onboarding attempts is dropped.
+See the [package notes](P4MULTI_NEWS_SOURCES.md).
+
+Live primary-news verification remains 0/1 and dated end-to-end live runs remain
+0/3. Real requests, credential access, model calls, Telegram, scheduled runs,
+trading and VPS remain closed. Independent read-only review, separate release
+checking, exact-head Ubuntu and Windows CI, and human merge follow the validated
+candidate freeze.
+
+Independent Reviewer `01a23b1e-0bb3-7b70-922c-da90a5a14445` returned BLOCK on
+snapshot `12d5b5c34f28a3b9ac2468f22a4944b65b9f84ad7888426d72df4e332207bc4f` with seven findings.
+Codex Builders working on disjoint parts of the single R1 repair include sources
+with `stored_taints` among active sources, preserve `stale_count` for degraded
+sources, and restrict `allowed_forms` to subsets of `SEC_ALLOWED_FORMS`. CNINFO
+announcements require a `.pdf` suffix on the attachment path, a title that is
+non-empty after stripping, and a strict 13-digit millisecond timestamp. The
+[source notes](P4MULTI_NEWS_SOURCES.md) clarify that the three failed onboarding
+attempts per source include the initial attempt.
+
+Independent Re-Reviewer `01a23b2d-3161-7df1-920f-0539337c8c39` verified that
+snapshot `3fb54f9c058bbcc0d5f33c4ebb1b6d0abbb7b8bfbe82a25254aceec37fb85d02`
+closed six of the seven R1 findings and returned one remaining BLOCK. Two degraded
+branches in `evaluate_multi_source_news` returned early with `stale_count` set to
+`0` despite loaded stale items. One handled failed parse diagnostics. The other
+handled mismatched `parsed` or inconsistent `empty_feed` diagnostics. The operator
+explicitly authorized one bounded offline R2 repair for this finding alone. Codex
+Builders moved stale counting ahead of both branches and added regression tests
+for all three diagnostic cases. All offline and no-runtime boundaries remain in effect.

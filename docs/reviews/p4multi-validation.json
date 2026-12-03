@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "package": "P4MULTI",
+  "snapshot_id": "6941f7e98cae46aff40fce7d7635f83ce6f5c07ee90ef06b0aeabbc716bb18b3",
+  "role": "builder_validation",
+  "agent_id": "coordinator",
+  "verdict": "PASS",
+  "source_requests": 0,
+  "live_news_count": 0,
+  "dated_run_count": 0,
+  "product_total": 1077,
+  "product_skips": 1,
+  "governance_total": 110,
+  "focused_product": 18
+}

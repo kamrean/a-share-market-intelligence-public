@@ -1,21 +1,30 @@
-# P4NEWS Primary News Daily Brief
+# P4MULTI Multi-Source Primary News Matrix
 
-Start at human-merged PR #20 (`134591e7621801228981ffacf507d92f420c0141`) on
-`stage4-primary-news-brief`. Read Blueprint v1, the frozen
-`contracts/p4news_primary_news_brief.toml` and `docs/P4NEWS_PRIMARY_NEWS_BRIEF.md`.
-The independent Entry/Prompt Auditor PASS is in `docs/reviews/p4news-entry.json`.
+Start at human-merged PR #21 (`134db7f56547f4a161f4e9597e5612fe1aabd6e5`) on
+`stage5-multi-source-news`. Read Blueprint v1, the frozen
+`contracts/p4multi_news_sources.toml` and `docs/P4MULTI_NEWS_SOURCES.md`.
+The independent Entry/Prompt Auditor PASS is in `docs/reviews/p4multi-entry.json`.
 
-Use authored Federal Reserve RSS and 369 responses with external temporary
-SQLite stores. Keep attributed news and the combined brief local. The public
-news receipt carries gate outcomes, counts and item digests. Live primary-news
-verification remains 0/1 and dated end-to-end live runs remain 0/3. Real
-requests, credential access, model calls, Telegram, scheduled runs, trading and
-VPS remain closed.
+Use authored RSS XML and JSON payloads for the six free no-key sources
+(`fed_press`, `bls_macro`, `hkex_news`, `nvidia_ir`, `sec_edgar`,
+`cninfo_disclosure`) with external temporary SQLite stores. Keep attributed
+news and the combined brief local. Public receipts carry per-source status,
+counts, allowlisted reasons and digests only. Live primary-news verification
+remains 0/1 and dated end-to-end live runs remain 0/3; drop any individual live
+source after at most 3 failed onboarding attempts. Real requests, credential
+access, model calls, Telegram, scheduled runs, trading and VPS remain closed.
 
-Run both offline suites and the P4NEWS scope checks for the candidate snapshot.
+Run both offline suites and the P4MULTI scope checks for the candidate snapshot.
 Independent read-only review and separate release checking follow the freeze.
 Record only the named attestations after freeze. Exact-head Ubuntu and Windows
 CI and human merge are required.
+
+## Historical P4NEWS entry (merged)
+
+PR #21 human-merged the offline Federal Reserve primary news RSS parser, SQLite
+store, gate and Part 1 brief integration in `market_intelligence/primary_news_brief.py`.
+Its contract and evidence remain in `contracts/p4news_primary_news_brief.toml`
+and `docs/P4NEWS_PRIMARY_NEWS_BRIEF.md`.
 
 ## Historical P4IDX entry (merged)
 

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "package": "P4MULTI",
+  "snapshot_id": "6941f7e98cae46aff40fce7d7635f83ce6f5c07ee90ef06b0aeabbc716bb18b3",
+  "role": "reviewer",
+  "agent_id": "01a23b3b-32f2-7031-874c-110a2af84af4",
+  "verdict": "PASS",
+  "read_only": true,
+  "findings": [],
+  "validation_sha256": "b72429830068fce9d2aeaf012a97cb5aebe49f145ae6b401c77a9797e3548795"
+}
