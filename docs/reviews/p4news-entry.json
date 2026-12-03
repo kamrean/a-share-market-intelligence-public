@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "package": "P4NEWS",
+  "role": "entry_and_prompt_auditor",
+  "agent_id": "01a23621-a3b0-78f1-a8e5-c44f5ba26623",
+  "verdict": "PASS",
+  "planning_sha256": "bec823724e96acc6da844213ac7585394265ae2312eb3a2ebe53cdd967a6bdcf",
+  "runtime_authority": false
+}

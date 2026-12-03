@@ -1,19 +1,27 @@
-# P4IDX — 369 Three-Index Daily Brief Evidence Check
+# P4NEWS Primary News Daily Brief
 
-Start at human-merged PR #19 (`f4429ed43148b0e16a960159970d60077d561479`) on
-`stage3-369-brief-evidence`. Read Blueprint v1, the frozen
+Start at human-merged PR #20 (`134591e7621801228981ffacf507d92f420c0141`) on
+`stage4-primary-news-brief`. Read Blueprint v1, the frozen
+`contracts/p4news_primary_news_brief.toml` and `docs/P4NEWS_PRIMARY_NEWS_BRIEF.md`.
+The independent Entry/Prompt Auditor PASS is in `docs/reviews/p4news-entry.json`.
+
+Use authored Federal Reserve RSS and 369 responses with external temporary
+SQLite stores. Keep attributed news and the combined brief local. The public
+news receipt carries gate outcomes, counts and item digests. Live primary-news
+verification remains 0/1 and dated end-to-end live runs remain 0/3. Real
+requests, credential access, model calls, Telegram, scheduled runs, trading and
+VPS remain closed.
+
+Run both offline suites and the P4NEWS scope checks for the candidate snapshot.
+Independent read-only review and separate release checking follow the freeze.
+Record only the named attestations after freeze. Exact-head Ubuntu and Windows
+CI and human merge are required.
+
+## Historical P4IDX entry (merged)
+
+PR #20 human-merged the offline three-index gate, private SQLite projection and
+three-part brief. Its contract and evidence remain available in
 `contracts/p4idx_369_brief_evidence.toml` and `docs/P4IDX_369_BRIEF_EVIDENCE.md`.
-The independent Entry/Prompt Auditor PASS is in `docs/reviews/p4idx-entry.json`.
-
-Use authored responses for the two-session, three-index window. Keep normalized
-closes and local brief output private. The public receipt records coverage,
-gate reasons and official comparison status without market levels or returns.
-All runtime permissions are closed. The dated live MVP run count is 0/3.
-
-Run both offline suites and the P4IDX scope checks. Freeze the staged snapshot
-before independent read-only review and separate release checking. Record
-only the named attestations after freeze. Exact-head Ubuntu and Windows CI
-and human merge are required.
 
 ## Historical P4KEY entry (merged)
 

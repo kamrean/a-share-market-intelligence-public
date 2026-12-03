@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "package": "P4NEWS",
+  "snapshot_id": "c41d2824d0b163237f382b7a0522085da8e3410cd500ba0a52b275aa4aa92b3d",
+  "role": "reviewer",
+  "agent_id": "01a237b4-f382-7253-a23a-2940f39f215e",
+  "verdict": "PASS",
+  "read_only": true,
+  "findings": [],
+  "validation_sha256": "6b2b66b9387cff81883b123bc80c9dff9de593b1cff33568dab07718b112c26c"
+}

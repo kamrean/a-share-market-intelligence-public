@@ -47,12 +47,19 @@ required benchmarks. An API key on a zero-cost plan can be eligible, but the
 adapter's bounded request plan and authored checks are not live observation
 or permission. Do not set a key for the offline demo or tests.
 
-P4IDX connects authored 369 responses for two completed sessions to a private
-SQLite store and a three-part daily brief. Complete evidence for all three
-A-share indices permits rendering. Missing or conflicting evidence blocks it.
-Public receipts preserve coverage and comparison labels while omitting levels
-and returns. Dated end-to-end live runs remain 0/3. See the
+P4IDX was human-merged in PR #20 (`134591e`). It connects authored 369 responses
+for two completed sessions to a private SQLite store and a three-part daily
+brief. Missing or conflicting required index evidence blocks rendering. Public
+receipts preserve coverage and official comparison labels. See the
 [P4IDX evidence package](docs/P4IDX_369_BRIEF_EVIDENCE.md).
+
+P4NEWS adds authored Federal Reserve RSS metadata to Part 1 of that brief.
+An empty fresh-news window is disclosed and conflicting evidence blocks
+publication. News titles and URLs stay in the local brief, and public receipts
+carry counts, status and digests. Live primary-news verification remains 0/1
+and dated end-to-end live runs remain 0/3. Real requests, credential access,
+model calls, Telegram, scheduled runs, trading and VPS remain closed. See the
+[P4NEWS package](docs/P4NEWS_PRIMARY_NEWS_BRIEF.md).
 
 P0-P4M are human-merged in this public repository. Stage1 retains source gaps;
 Stage2 core and the Stage3-7 offline engineering foundation are merged.
@@ -424,9 +431,9 @@ transports cannot authorize live verification. CI makes no product HTTP requests
 ```text
 python -m unittest discover -s tests/governance -p test_*.py -v
 python -m unittest discover -s tests/product -p test_*.py -v
-python tools/governance_p4idx.py check
-python tools/governance_p4idx.py snapshot
-python tools/governance_p4idx.py gate
+python tools/governance_p4news.py check
+python tools/governance_p4news.py snapshot
+python tools/governance_p4news.py gate
 git diff --check
 ```
 
@@ -435,10 +442,10 @@ subsequent P4D and operator probes are closed historical diagnostics, not
 permissions or ready integrations. Their outcomes and exhausted quotas remain
 unchanged. See [the historical recovery plan](docs/BAOSTOCK_PROTOCOL_RECOVERY.md).
 
-The active construction branch is `stage3-369-brief-evidence`. The P4IDX scope
-check and snapshot use the staged candidate. The release gate requires the
-content-bound validation, review and release receipts. On detached CI, `--ci`
-skips local branch identity only.
+The active construction branch is `stage4-primary-news-brief`. The P4NEWS
+scope check and snapshot use the staged candidate. The release gate requires
+the content-bound validation, review and release receipts. On detached CI,
+`--ci` skips local branch identity only.
 
 ## Review and Publication
 
