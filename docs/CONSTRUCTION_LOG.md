@@ -2202,3 +2202,110 @@ handled mismatched `parsed` or inconsistent `empty_feed` diagnostics. The operat
 explicitly authorized one bounded offline R2 repair for this finding alone. Codex
 Builders moved stale counting ahead of both branches and added regression tests
 for all three diagnostic cases. All offline and no-runtime boundaries remain in effect.
+
+### P4LIVENEWS Six-Source Live Primary News Probe
+
+P4LIVENEWS starts from human-merged P4MULTI PR #22 (`ae53521`) on
+`stage6-live-news-probe`. Independent Entry/Prompt Auditor
+`01a23bb5-4af8-7c11-b887-55448ebc9a25` recorded `PASS` for planning snapshot
+`22d0de1a30fd1f7966f6daa9fb21d4388e17a8b5b4e217ec3b38754d3daa95d9` in the
+[entry receipt](reviews/p4livenews-entry.json).
+
+The [bounded fetcher](../market_intelligence/multi_source_fetch.py) reserves
+each attempt in a durable external journal, with five attempts per source
+including the initial probe and 30 requests overall. The
+[sanitized observation receipt](evidence/p4livenews-observation.json) records
+each source's terminal status and every attempt's outcome and `failure_reason`.
+Each source dropped after five failures requires an `abandoned_root_cause`
+explaining all five. Raw payloads stay out of Git. Only the separately approved
+local probe may dispatch. CI stays offline, and credential access, model calls,
+Telegram, scheduling, trading and VPS remain closed. A-share three-index live
+coverage and dated end-to-end live MVP runs each remain 0/3.
+
+Independent Reviewer `01a23bce-006b-78b0-8aa1-ea8d60e3f7a9` returned `BLOCK`
+on snapshot `e372c16a6983ebd5b03dba97aba0662af2a8ee8c0573bf000bf1544e5292b6dd`
+with six findings. Under the single contract-authorized R1 repair, Codex Builders
+worked on disjoint files. They bound live HTTPS dispatch to the operation's sole
+external journal, removed the CLI `--journal` override, and required `official_https`
+provenance for every attempt counted at the pre-probe and final release gates.
+`run_live_probe` now requires the approval check to return the exact snapshot ID,
+explicit `allow_network=True`, and execution outside CI. The Builders raised the
+validation floor to `focused_product >= 29` alongside `product_total >= 1106` and
+`governance_total >= 120`. They restricted each attempt's `snapshot_id` to a SHA-256
+digest of exactly 64 lowercase hexadecimal characters and rejected contradictory
+`verified` attempts, including any with a positive `conflicting_items` count.
+
+Independent Re-Reviewer `01a23be5-edc3-7671-9ba2-6743b4d52dd6` confirmed that
+snapshot `c175da141fa329a011aa3c2245b7276ee4c650c9ee1fb311541a9ed018ddbed0`
+closed all six R1 findings and raised two hardening findings. A standalone call
+to `AttemptJournal.reserve()` could spend an attempt from the default operation
+journal without approval, and validation accepted verified attempts without
+requiring `body_bytes > 0`. The operator explicitly authorized one bounded
+offline R2 repair for those two findings. Codex Builders working on disjoint
+files restricted standalone reservations to non-operation test journals using
+`offline_test` only, required `body_bytes > 0` for parsed or verified attempts,
+and added focused product and governance regression tests.
+
+Independent Re-Reviewer `01a23ca4-a43c-7632-8a12-3e73b58313c7` confirmed that
+snapshot `d1b286ecc58f6a67c70e9128059f8ba28134dd52c92f452405ec1138591ac256`
+closed both R2 findings and raised one remaining hardening finding. Passing
+`_https_transport` explicitly to `run_live_probe(transport=...)` caused the probe
+to treat it as an offline stub. The operator explicitly authorized one bounded
+offline R3 repair limited to this finding. Codex Builders made `run_live_probe`
+reject `_https_transport` as an injected transport, guarded `_https_transport`
+with a module-private dispatch token so direct or wrapped bypass calls fail
+closed before any socket call, and added regression tests.
+
+Re-Reviewer `01a23cdb-6dad-7813-b42b-336c19450348` confirmed that injecting a
+wrapped `_https_transport` fails before DNS resolution or socket access and
+leaves the live operation journal untouched. The reviewer noted that the test
+omitted an explicit assertion that the journal at `default_journal_path()` was
+never created. Under operator authorization, Codex Builders added that assertion
+in `tests/product/test_multi_source_fetch.py` without changing product code.
+
+Re-Reviewer `01a23f7b-b5c9-7651-9fbe-753747e128d3` found that `_valid_attempt`
+on snapshot `b9d9f7cf43c91f202008d724b850ef6d7666b72ad45f5fafd29ad8adf0c7bf9e`
+accepted `sec_edgar` counts above the 200-row projection cap and positive
+`out_of_scope_items` for `cninfo_disclosure`. With explicit operator authorization,
+Codex Builders tightened `_valid_attempt` to enforce the SEC count ceiling,
+require zero `out_of_scope_items` for CNINFO, cap parsed bodies at 512 KB for
+non-SEC sources, and enforce exact count invariants for each parser status.
+They added matching product and governance regression tests.
+
+Re-Reviewer `01a23f8e-ead9-73a2-9894-374605bed7aa` found two gaps on snapshot
+`16b68954f01f8b9158afff3634b06cebb345382b813e3b23458bff08340a6cfb`.
+`rejected_feed` did not require `classified_items == total_items`, and the
+512 KB non-SEC body limit applied only to `parsed`. With explicit operator
+authorization, Codex Builders completed the `_valid_attempt` state-machine truth
+table across all parse states. It enforces exact `body_bytes` bounds for
+`invalid_body`, every other parse state, and `parse is None`, exact item
+conservation for `parsed`, `empty_feed`, and `rejected_feed`, RSS/JSON format-error
+pairing, and exact evaluator status mapping. The builders added product and
+governance regression tests for these rules.
+
+Re-Reviewer `01a2402d-6824-7690-be7b-8f3024e31e04` noted two final polish items
+on snapshot `af341771e21e5627c9323eaf98d6c9be9abdcc29f8163713c66683c68b9a5744`.
+The pre-probe validation minima still reflected the smaller test suites, and
+parsed RSS outcomes accepted contradictory `xml_root_tag` values such as `html`.
+Under explicit operator authorization, Codex Builders required
+`xml_root_tag in (None, "rss")` for parsed RSS outcomes, raised `MINIMA` in
+`tools/governance_p4livenews.py` to the exact full-suite counts
+(`focused_product = 50`, `product_total = 1127`, `governance_total = 131`),
+and added matching product and governance regression tests.
+
+Re-Reviewer `01a240cb-338d-7543-bdd3-9feacc7463c7` found that `run_live_probe`
+accepted a caller-supplied `authorize_fn` and `clock` in official HTTPS mode on
+snapshot `ba4eb418eea976ec73a1f49811825635e289e2b60690a618b0dc0b9f7bb6bea6`.
+Under explicit operator authorization, Codex Builders prohibited custom
+`authorize_fn`, `clock`, and `journal_path` whenever `transport is None`. In that
+mode, `run_live_probe` must invoke `tools/governance_p4livenews.py:preprobe`
+directly from source using real UTC from `utc_now` before opening the operation
+journal and again before every live attempt. The builders aligned `MINIMA` to
+the exact full-suite counts (`focused_product = 51`, `product_total = 1128`,
+`governance_total = 131`) and added regression coverage.
+
+Re-Reviewer `01a24148-1131-74f2-b596-f07bb00e3f6d` found zero code, test, or
+governance defects on snapshot `057424698de6d05449ad707efac09be5c8b6e4d49dbcd2f1eaa68a2a107864ad`
+and requested that the request table in `docs/P4LIVENEWS_PROBE.md` match
+`SOURCE_STRATEGIES`. Under operator authorization, Codex Builder aligned all six
+rows with zero code changes.

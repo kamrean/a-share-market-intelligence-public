@@ -1,6 +1,40 @@
 # Project Work Rules
 
-## P4MULTI Multi-Source Primary News Matrix
+## P4LIVENEWS Six-Source Live Primary News Probe
+
+Start from human-merged PR #22 (`ae53521b9273d1bd74f8b17dd2730470b324820d`)
+on `stage6-live-news-probe`. Read Blueprint v1 (`BLUEPRINT.md`),
+`START_CONSTRUCTION_PROMPT.md`, the frozen `contracts/p4livenews_probe.toml`
+and `docs/P4LIVENEWS_PROBE.md`. Before implementation, the independent
+Entry/Prompt Auditor must record `PASS` in `docs/reviews/p4livenews-entry.json`
+for the digest of the three frozen `planning` files.
+
+The six free, no-key official sources are `fed_press`, `bls_macro`,
+`hkex_news`, `nvidia_ir`, `sec_edgar` and `cninfo_disclosure`. Set
+`per_source_max_attempts = 5`, including the initial probe, with a global cap
+of 30 requests. Follow the pre-approved ordered strategy table in
+`market_intelligence/multi_source_fetch.py`. Reserve each attempt before
+dispatch in the durable journal at `store.external_path` outside Git. Never
+reset it. The package-wide `repair_limit = 1` covers all in-scope code and
+documentation repairs. Escalate any R2+ repair to a human before proceeding.
+
+Before reserving each attempt, `observe` must verify the original PR #22 base
+HEAD and named branch, the digest-bound entry `PASS`, and the staged snapshot
+with full offline validation `PASS`, independent read-only Reviewer `PASS` and
+separate Pre-Probe Release Checker `PREPROBE_READY`. Dispatch requires explicit
+`--allow-network` and non-CI execution. Changed snapshots require fresh
+validation, review and pre-probe release.
+
+Keep raw payloads out of Git. API keys, secret access, model calls, Telegram,
+scheduling, trading and VPS operations are prohibited. For every
+`abandoned_after_5_attempts` source, disclose each attempt's `failure_reason`
+and a clear, non-empty `abandoned_root_cause` explaining the repeated failures.
+A-share three-index live coverage stays 0/3 and dated end-to-end live MVP runs
+stay 0/3. After all six outcomes are recorded, require independent final Release
+Checker `LOCAL_READY_FOR_PR`, exact-head Ubuntu and Windows offline CI, and human
+merge.
+
+## Historical P4MULTI Multi-Source Primary News Matrix (Merged)
 
 Start from human-merged PR #21 (`134db7f`). Read `START_CONSTRUCTION_PROMPT.md`
 and the frozen P4MULTI contract. Use authored RSS/JSON payloads and external

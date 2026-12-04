@@ -1,0 +1,104 @@
+schema_version = 1
+package = "P4LIVENEWS"
+base = "ae53521b9273d1bd74f8b17dd2730470b324820d"
+branch = "stage6-live-news-probe"
+dependency_pr = 22
+tier = "D"
+human_merge_required = true
+auto_merge_allowed = false
+repair_limit = 1
+planning = ["AGENTS.md", "START_CONSTRUCTION_PROMPT.md", "contracts/p4livenews_probe.toml"]
+sources = [
+  "fed_press",
+  "bls_macro",
+  "hkex_news",
+  "nvidia_ir",
+  "sec_edgar",
+  "cninfo_disclosure",
+]
+mutable = [
+  ".github/workflows/governance.yml",
+  "AGENTS.md",
+  "README.md",
+  "START_CONSTRUCTION_PROMPT.md",
+  "docs/CONSTRUCTION_LOG.md",
+]
+additions = [
+  "contracts/p4livenews_probe.toml",
+  "docs/P4LIVENEWS_PROBE.md",
+  "docs/evidence/p4livenews-observation.json",
+  "docs/reviews/p4livenews-entry.json",
+  "docs/reviews/p4livenews-validation.json",
+  "docs/reviews/p4livenews-review.json",
+  "docs/reviews/p4livenews-preprobe-release.json",
+  "docs/reviews/p4livenews-release.json",
+  "market_intelligence/multi_source_fetch.py",
+  "tests/product/test_multi_source_fetch.py",
+  "tests/governance/test_governance_p4livenews.py",
+  "tools/governance_p4livenews.py",
+]
+attestations = [
+  "docs/reviews/p4livenews-validation.json",
+  "docs/reviews/p4livenews-review.json",
+  "docs/reviews/p4livenews-preprobe-release.json",
+  "docs/evidence/p4livenews-observation.json",
+  "docs/reviews/p4livenews-release.json",
+]
+
+[operation]
+id = "p4livenews-6source-probe-20261203-v1"
+per_source_max_attempts = 5
+max_total_requests = 30
+allowed_hosts = [
+  "www.federalreserve.gov",
+  "www.bls.gov",
+  "www.hkex.com.hk",
+  "nvidianews.nvidia.com",
+  "investor.nvidia.com",
+  "data.sec.gov",
+  "www.cninfo.com.cn",
+]
+redirect = false
+paid = false
+requires_registration = false
+requires_key = false
+persist_payload = false
+require_abandoned_root_cause = true
+max_fetch_bytes = 2097152
+transport_timeout_seconds = 15
+freshness_seconds = 2678400
+scope = "Implement a bounded, read-only HTTPS fetcher and per-source circuit breaker (market_intelligence/multi_source_fetch.py) for the six free no-key primary news sources merged in P4MULTI, then execute the operator-authorized live onboarding probe only after independent offline review and separate pre-probe release approval."
+reservation = "Use a durable external per-operation attempt journal resolved through store.external_path (never inside the Git checkout). Reserve every attempt on disk before network dispatch. Failed, unknown, timed-out, or interrupted attempts consume the source budget; never reset or delete the journal across repairs or retries. Each source is hard-capped at 5 total attempts (30 global maximum)."
+dispatch_gate = """
+Before reserving each attempt, observe must verify the original PR #22 base HEAD on branch stage6-live-news-probe.
+Require the independent Entry/Prompt Auditor receipt at docs/reviews/p4livenews-entry.json with verdict = "PASS" bound to the digest of the frozen planning files.
+If the entry receipt is missing, has verdict BLOCK or otherwise lacks PASS, or its planning digest is missing or mismatched, observe must refuse before spending any attempt.
+Require full offline validation PASS, independent read-only Reviewer PASS and separate Pre-Probe Release Checker PREPROBE_READY for the exact staged snapshot.
+Recheck the staged snapshot before each attempt. Dispatch requires explicit --allow-network and non-CI execution.
+"""
+repair_policy = """
+repair_limit = 1 permits one repair cycle across all in-scope code and documentation repairs in this package.
+Each source's initial probe and subsequent attempts follow the pre-approved ordered strategy table in market_intelligence/multi_source_fetch.py, up to five attempts total per source.
+These attempts authorize no code edits. If another repair cycle or any R2+ code repair is needed, stop and obtain explicit human authorization before making the repair.
+After an authorized repair, require fresh full offline validation, independent read-only review and separate pre-probe release on the changed snapshot before resuming.
+Never reset the external attempt journal.
+"""
+receipts = "Write sanitized results-only evidence to docs/evidence/p4livenews-observation.json. Never persist raw XML/HTML/JSON bodies, article titles, article URLs, raw exception dumps, cookies, headers containing credentials, or local filesystem paths. Every source must end in either live_verified or abandoned_after_5_attempts. Record every individual attempt outcome and failure_reason; any abandoned_after_5_attempts source must include a clear non-empty abandoned_root_cause explaining why repeated attempts failed."
+
+[boundary]
+immutables = "Every PR #22 baseline file outside the five named mutable paths must remain byte-for-byte unchanged. This includes market_intelligence/multi_source_news.py, market_intelligence/primary_news_brief.py, market_intelligence/data369_daily.py, and all historical governance tools, tests, contracts, and receipts."
+prohibitions = "Zero API keys, zero paid services, zero secret reads, zero raw news redistribution in Git, zero model calls, zero Telegram delivery, zero scheduled collection, zero broker/trading/VPS operations, and zero automatic merge. Switch only the three offline CI commands in .github/workflows/governance.yml from governance_p4multi.py to governance_p4livenews.py."
+denominators = "A-share three-index live coverage remains 0/3 and dated end-to-end live MVP runs remain 0/3. Only primary-news live verification may advance based on actual live_verified sources in docs/evidence/p4livenews-observation.json."
+next_gate = "After all six sources reach a terminal state (live_verified or abandoned_after_5_attempts with full failure analysis), require independent read-only final Release Checker (distinct agent_id) verdict LOCAL_READY_FOR_PR, offline gate --ci PASS, exact-head Ubuntu and Windows offline CI, and human merge."
+
+[validation]
+local = [
+  "focused P4LIVENEWS product and governance suites (strictly offline with stubbed transport)",
+  "full offline product suite and all modern governance suites",
+  "offline negative tests proving observe refuses a missing, BLOCK, or planning-digest-mismatched entry receipt before any journal reservation or network call",
+  "explicit negative tests proving CI=true, GITHUB_ACTIONS=true, --ci, and missing --allow-network always refuse observe with zero network calls",
+  "negative tests proving private/loopback DNS rejection, cross-host redirect refusal, oversized/gzip-bomb body refusal, hard circuit-breaker block on attempt 6, and rejection of abandoned sources missing per-attempt failure reasons or abandoned_root_cause",
+  "pip check, mvp demo --json, mvp_core preflight, and git diff --check",
+]
+ci = "CI runs strictly offline (check --ci, snapshot --ci, gate --ci and offline test suites) on Ubuntu and Windows; CI never performs live network requests."
+rollback = "Standard reviewed revert on the protected human-merge path. Never delete, move, or reset the external attempt journal to mint extra live requests."
