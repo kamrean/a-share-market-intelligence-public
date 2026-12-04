@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "package": "P4LIVENEWS",
+  "snapshot_id": "3f92bffdfd69d64776cb8fe2103285153959582fca328a6d45e6192d2282f40d",
+  "role": "release_checker",
+  "agent_id": "01a2416b-224b-7e53-b1d7-03b68869d02a",
+  "verdict": "LOCAL_READY_FOR_PR",
+  "read_only": true,
+  "human_merge_required": true,
+  "runtime_authority": false,
+  "remote_ci": "NOT_RUN_AT_SNAPSHOT",
+  "preprobe_sha256": "8ae0b1b7987229495544fff35a45f33042bb00f2c223d20f39de249331e88e78",
+  "observation_sha256": "49040087a28cb910100a4382ada349c276dbb9d959df96a596685c3efc6cf2f2"
+}

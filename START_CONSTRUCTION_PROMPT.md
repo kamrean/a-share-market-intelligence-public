@@ -1,4 +1,40 @@
-# P4MULTI Multi-Source Primary News Matrix
+# P4LIVENEWS Six-Source Live Primary News Probe
+
+Start at human-merged PR #22 (`ae53521b9273d1bd74f8b17dd2730470b324820d`) on
+`stage6-live-news-probe`. Read Blueprint v1 (`BLUEPRINT.md`), the frozen
+`contracts/p4livenews_probe.toml` and `docs/P4LIVENEWS_PROBE.md`. Freeze the
+three files listed in `planning`. Implementation starts only after the
+independent Entry/Prompt Auditor records `PASS` in
+`docs/reviews/p4livenews-entry.json` against their digest.
+
+Probe only the six free, no-key official sources `fed_press`, `bls_macro`,
+`hkex_news`, `nvidia_ir`, `sec_edgar` and `cninfo_disclosure`. The hard
+`per_source_max_attempts = 5` includes the initial probe, with at most 30
+requests across all sources. Use the pre-approved ordered strategy table in
+`market_intelligence/multi_source_fetch.py`. Reserve every attempt before
+dispatch in the durable external journal at `store.external_path`. Never reset
+the journal. Keep all in-scope code and documentation repairs within the single
+package-wide repair cycle. Escalate any R2+ repair to a human.
+
+Before spending any attempt, `observe` must verify the original PR #22 base
+HEAD, branch `stage6-live-news-probe`, and the entry receipt's `PASS` and frozen
+planning digest. Require full offline validation `PASS`, independent read-only
+Reviewer `PASS` and separate Pre-Probe Release Checker `PREPROBE_READY` for the
+staged snapshot. Repeat those checks on any changed snapshot before resuming.
+Dispatch requires explicit `--allow-network` outside CI.
+
+Record sanitized results only. For each `abandoned_after_5_attempts` source,
+disclose the `failure_reason` for each of its five attempts and a clear,
+non-empty `abandoned_root_cause` explaining why those attempts repeatedly
+failed. Keep raw payloads out of Git. API keys, secret access, model calls,
+Telegram, scheduling, trading and VPS operations are prohibited. A-share
+three-index live coverage stays 0/3 and dated end-to-end live MVP runs stay 0/3.
+
+After all six terminal results, obtain independent final Release Checker
+`LOCAL_READY_FOR_PR`. Require exact-head Ubuntu and Windows offline CI to pass
+before human merge.
+
+## Historical P4MULTI entry (merged)
 
 Start at human-merged PR #21 (`134db7f56547f4a161f4e9597e5612fe1aabd6e5`) on
 `stage5-multi-source-news`. Read Blueprint v1, the frozen

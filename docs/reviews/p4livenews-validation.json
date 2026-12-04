@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "package": "P4LIVENEWS",
+  "snapshot_id": "3f92bffdfd69d64776cb8fe2103285153959582fca328a6d45e6192d2282f40d",
+  "role": "builder_validation",
+  "agent_id": "coordinator",
+  "verdict": "PASS",
+  "offline": true,
+  "source_requests": 0,
+  "dated_run_count": 0,
+  "product_total": 1128,
+  "product_skips": 1,
+  "governance_total": 131,
+  "focused_product": 51
+}

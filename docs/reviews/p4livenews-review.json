@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "package": "P4LIVENEWS",
+  "snapshot_id": "3f92bffdfd69d64776cb8fe2103285153959582fca328a6d45e6192d2282f40d",
+  "role": "reviewer",
+  "agent_id": "01a24163-53eb-76e3-b19a-34bc859f5631",
+  "verdict": "PASS",
+  "read_only": true,
+  "findings": [],
+  "validation_sha256": "50714dbd5598c5140fcfd409df80ec73326ee000ff9e11efc1c9fdad3158a2cd"
+}

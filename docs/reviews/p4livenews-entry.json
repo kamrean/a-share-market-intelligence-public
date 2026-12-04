@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "package": "P4LIVENEWS",
+  "role": "entry_and_prompt_auditor",
+  "agent_id": "01a23bb5-4af8-7c11-b887-55448ebc9a25",
+  "verdict": "PASS",
+  "read_only": true,
+  "planning_snapshot": "22d0de1a30fd1f7966f6daa9fb21d4388e17a8b5b4e217ec3b38754d3daa95d9",
+  "contract_sha256": "6ec78913ad8c174a0614bd1f995dc585f1d84e59d62f16ae49afcc302de0190d",
+  "runtime_authority": false
+}

@@ -54,18 +54,29 @@ receipts preserve coverage and official comparison labels. See the
 [P4IDX evidence package](docs/P4IDX_369_BRIEF_EVIDENCE.md).
 
 P4NEWS was human-merged in PR #21 (`134db7f`). It adds authored Federal Reserve
-RSS metadata to Part 1 of that brief with text-free public receipts.
-
-P4MULTI extends the offline Part 1 news pipeline to six free no-key sources
-(`fed_press`, `bls_macro`, `hkex_news`, `nvidia_ir`, `sec_edgar`,
-`cninfo_disclosure`) with external SQLite persistence, per-source honest
-degradation, hard conflict blocking and text-free public receipts. Any
-individual live news source is abandoned after at most three failed onboarding
-attempts. See the [P4MULTI multi-source notes](docs/P4MULTI_NEWS_SOURCES.md).
-Live primary-news verification remains 0/1 and dated end-to-end live runs
-remain 0/3. Real requests, credential access,
-model calls, Telegram, scheduled runs, trading and VPS remain closed. See the
+RSS metadata to Part 1 of that brief with text-free public receipts. See the
 [P4NEWS package](docs/P4NEWS_PRIMARY_NEWS_BRIEF.md).
+
+P4MULTI was human-merged in PR #22 (`ae53521`). It extended the offline Part 1
+news pipeline to six free no-key sources
+(`fed_press`, `bls_macro`, `hkex_news`, `nvidia_ir`, `sec_edgar`,
+`cninfo_disclosure`) with external SQLite persistence, per-source degradation,
+hard conflict blocking and text-free public receipts. Its offline contract set
+a three-attempt limit for future onboarding. At merge, live primary-news
+verification stood at 0/1 and dated end-to-end live runs at 0/3. See the
+[P4MULTI multi-source notes](docs/P4MULTI_NEWS_SOURCES.md).
+
+P4LIVENEWS is the active Tier-D package on `stage6-live-news-probe`. Its bounded
+probe permits up to five attempts per source, including the initial attempt,
+and 30 requests overall. Each attempt requires approval for the exact staged
+snapshot and a durable reservation before dispatch. The package permits only
+the six named news probes. Credential access, model calls, Telegram, scheduled
+runs, trading and VPS remain closed. A-share three-index live coverage and dated
+end-to-end live MVP runs each remain 0/3. See the
+[frozen contract](contracts/p4livenews_probe.toml),
+[probe notes](docs/P4LIVENEWS_PROBE.md),
+[bounded fetcher](market_intelligence/multi_source_fetch.py) and
+[governance checks](tools/governance_p4livenews.py).
 
 P0-P4M are human-merged in this public repository. Stage1 retains source gaps;
 Stage2 core and the Stage3-7 offline engineering foundation are merged.
@@ -437,9 +448,9 @@ transports cannot authorize live verification. CI makes no product HTTP requests
 ```text
 python -m unittest discover -s tests/governance -p test_*.py -v
 python -m unittest discover -s tests/product -p test_*.py -v
-python tools/governance_p4news.py check
-python tools/governance_p4news.py snapshot
-python tools/governance_p4news.py gate
+python tools/governance_p4livenews.py check
+python tools/governance_p4livenews.py snapshot
+python tools/governance_p4livenews.py gate
 git diff --check
 ```
 
@@ -448,10 +459,11 @@ subsequent P4D and operator probes are closed historical diagnostics, not
 permissions or ready integrations. Their outcomes and exhausted quotas remain
 unchanged. See [the historical recovery plan](docs/BAOSTOCK_PROTOCOL_RECOVERY.md).
 
-The active construction branch is `stage4-primary-news-brief`. The P4NEWS
-scope check and snapshot use the staged candidate. The release gate requires
-the content-bound validation, review and release receipts. On detached CI,
-`--ci` skips local branch identity only.
+The P4LIVENEWS scope check and snapshot use the staged candidate. Before each
+local probe attempt, the governance checks require full offline validation,
+independent review and separate pre-probe release for that snapshot. Final
+release requires all six terminal outcomes, followed by offline CI on the exact
+PR head on Ubuntu and Windows and human merge.
 
 ## Review and Publication
 

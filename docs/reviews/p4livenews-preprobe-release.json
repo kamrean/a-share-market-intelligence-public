@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "package": "P4LIVENEWS",
+  "snapshot_id": "3f92bffdfd69d64776cb8fe2103285153959582fca328a6d45e6192d2282f40d",
+  "role": "preprobe_release_checker",
+  "agent_id": "01a24166-15bd-7461-b50c-8950f0f05a3f",
+  "verdict": "PREPROBE_READY",
+  "read_only": true,
+  "per_source_max_attempts": 5,
+  "max_total_requests": 30,
+  "review_sha256": "176ef68a0e5e5c3beff517d06d62d8018543502d5273eda2ef93bff51d67e475"
+}
