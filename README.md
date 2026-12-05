@@ -10,15 +10,18 @@ a portfolio, and it does not promise investment returns.
 
 ## Current Status
 
-**P4FIRSTDATA** is the active Tier-D package on `stage7-first-daily-live`.
-Its nine-request budget covers one two-session archive query for each of three
-A-share benchmarks, one fetch for each of three verified news sources and one
-non-blocking final retry for each of three previously abandoned sources. The
-three-part brief stays private and uses no model. Dated end-to-end live MVP
-runs remain 0/3. See the [frozen contract](contracts/p4firstdata_daily.toml),
-[package notes](docs/P4FIRSTDATA_DAILY.md),
-[daily runner](market_intelligence/daily_live.py) and
-[shared governance entrypoint](tools/governance_contract.py).
+See [delivery status](project-state/DELIVERY_STATUS.md) for current milestones,
+blockers and next steps. **P4FIRSTDATA** completed `9/9` bounded requests.
+The operator manually confirmed that all `3/3` A-share index closes for
+`2026-12-04` exactly matched the official exchange closes. The
+[sanitized observation](docs/evidence/p4firstdata-observation.json) records
+`4/4` live-verified primary news sources including recovered `nvidia_ir`,
+`2/2` recovered `bls_macro` monthly series and permanent abandonment of
+`sec_edgar`. The [daily runner](market_intelligence/daily_live.py) produced a
+private no-model brief outside Git. It recorded `product_model_enabled = false`
+and `telegram_delivery_enabled = false`. Dated live MVP runs remain `0/3`.
+See the [package notes](docs/P4FIRSTDATA_DAILY.md) and
+[historical contract](contracts/p4firstdata_daily.toml).
 
 **Run the offline research demo** with Python 3.12 from the checkout:
 
@@ -450,16 +453,18 @@ No background scheduler runs the sweep, so the operator must invoke it.
 
 ## Local Validation
 
-Tests are offline and use temporary Git repositories and SQLite stores. CI
-runs the suites and all three governance commands without live requests or
-reads of `DATA369_API_KEY`.
+PR #24's `.github/workflows/governance.yml` runs the full governance and product
+test suites, both smoke checks below, and `git diff --check`. For the historical
+P4LIVENEWS regression, CI runs `tools/governance_p4livenews.py` in a separate
+detached checkout pinned to `7413f1b`. CI also checks that closed probes refuse
+runtime authorization under `--ci`. All checks run without live data requests
+or reads of `DATA369_API_KEY`.
 
 ```text
 python -m unittest discover -s tests/governance -p test_*.py -v
 python -m unittest discover -s tests/product -p test_*.py -v
-python tools/governance_contract.py check --contract contracts/p4firstdata_daily.toml --ci
-python tools/governance_contract.py snapshot --contract contracts/p4firstdata_daily.toml --ci
-python tools/governance_contract.py gate --contract contracts/p4firstdata_daily.toml --ci
+python -B -m market_intelligence.mvp demo --json
+python -B -m market_intelligence.mvp_core preflight
 git diff --check
 ```
 
@@ -468,11 +473,12 @@ subsequent P4D and operator probes are closed historical diagnostics, not
 permissions or ready integrations. Their outcomes and exhausted quotas remain
 unchanged. See [the historical recovery plan](docs/BAOSTOCK_PROTOCOL_RECOVERY.md).
 
-Before each P4FIRSTDATA request reservation, governance verifies the original
-base and branch, the entry verdict and both digests, and full offline validation,
-independent review and separate pre-probe release for the staged snapshot.
-The terminal `COMPLETED` observation precedes final release. The offline gate
-and exact-head Ubuntu and Windows CI must pass before human merge.
+The P4FIRSTDATA capture ran at `c71089a` before alignment with PR #24. Its
+now-closed procedure required base, branch, entry verdict and digest checks
+before each reservation, plus offline validation, independent review and
+pre-probe release for the staged snapshot. PR #24 alignment retired
+`tools/governance_contract.py` from CI. `market_intelligence/daily_live.py`
+continues to refuse live re-dispatch.
 
 ## Review and Publication
 

@@ -77,12 +77,35 @@ jobs:
         run: python -B -m market_intelligence.mvp demo --json
       - name: Smoke test the offline A-share core preflight
         run: python -B -m market_intelligence.mvp_core preflight
-      - name: Scope and canonical consistency
-        run: python tools/governance_contract.py check --contract contracts/p4firstdata_daily.toml --ci
-      - name: Verify deterministic prompt
-        run: python tools/governance_contract.py snapshot --contract contracts/p4firstdata_daily.toml --ci
-      - name: Validate local review attestations
-        run: python tools/governance_contract.py gate --contract contracts/p4firstdata_daily.toml --ci
+      - name: Historical P4LIVENEWS scope, snapshot and gate regression
+        shell: python
+        run: |
+          from pathlib import Path
+          import subprocess
+          import sys
+          from tempfile import TemporaryDirectory
+
+          merged_p4livenews = '7413f1b988f1ec3648d1dc792f3d51f4279683e4'
+          with TemporaryDirectory(prefix='p4livenews-historical-') as directory:
+              repo = Path(directory) / 'repo'
+              subprocess.run(['git', 'clone', '--local', '--shared', '--no-checkout', '.', str(repo)], check=True)
+              subprocess.run(['git', '-C', str(repo), 'checkout', '--detach', merged_p4livenews], check=True)
+              for subcommand in ('check', 'snapshot', 'gate'):
+                  subprocess.run(
+                      [sys.executable, '-B', 'tools/governance_p4livenews.py', subcommand, '--ci'],
+                      cwd=str(repo),
+                      check=True,
+                  )
+      - name: Confirm CI cannot dispatch the six-source live news probe
+        shell: python
+        run: |
+          import subprocess
+          import sys
+          result = subprocess.run([sys.executable, '-B', 'tools/governance_p4livenews.py',
+                                   'observe', '--ci', '--allow-network'],
+                                  capture_output=True, text=True)
+          assert result.returncode == 1 and not result.stdout
+          assert '--ci is not runtime authorization' in result.stderr
       - name: Confirm CI cannot dispatch the Board RSS verification
         shell: python
         run: |

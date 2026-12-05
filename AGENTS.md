@@ -1,88 +1,73 @@
 # Project Work Rules
 
-## P4FIRSTDATA First Daily Live Data
+## Permanent Project North Star, Boundaries & Milestones
 
-Start from human-merged PR #23 (`7413f1b988f1ec3648d1dc792f3d51f4279683e4`)
-on `stage7-first-daily-live`. Read Blueprint v1, `START_CONSTRUCTION_PROMPT.md`
-and the schema v1 Tier-D contract `contracts/p4firstdata_daily.toml`. Freeze
-`AGENTS.md`, `START_CONSTRUCTION_PROMPT.md` and the contract. Planning requires
-zero network requests and zero secret reads. Before implementation, the independent Entry/Prompt Auditor
-must append `PASS` to `docs/reviews/p4firstdata-ledger.json`, binding the
-three-file planning digest and the contract SHA-256.
+Before planning or proposing any work package, always read
+`project-state/DELIVERY_STATUS.md` for the current stage goal, active blockers,
+deferred items, real run evidence, and abandoned routes. Do not duplicate
+dynamic stage state here.
 
-Use `market_intelligence/daily_live.py` for the pipeline and the shared
-`tools/governance_contract.py` for governance. Limit changes to the contract's
-five `mutable` paths and eight `additions`. Preserve every other PR #23 file
-byte-for-byte, including the existing fetcher, stores, evaluators, historical
-governance scripts, tests, contracts and receipts. In
-`.github/workflows/governance.yml` switch only the three offline `check`,
-`snapshot` and `gate` commands from `governance_p4livenews.py` to
-`governance_contract.py` with `--contract contracts/p4firstdata_daily.toml --ci`.
+- **Long-Term North Star**: Deliver a real, evidence-linked, correction-capable
+  A-share research daily brief on schedule to the user's phone for **10
+  consecutive trading days**. Faults and corrections observed during acceptance
+  must be recorded honestly rather than resetting the window to chase zero
+  errors; detecting, disclosing, correcting, and recovering from errors is part
+  of product acceptance.
+- **Permanent Non-Goals**: Never build brokerage integration, order placement,
+  position sizing, portfolio control, executable trade signals, or automated
+  trading. Do not build extra governance management systems, custom state
+  machines, or heavy automation frameworks beyond lightweight Markdown records
+  and existing tests.
+- **Red Line 1 (Evidence Integrity)**: Every verifiable substantive factual
+  claim must bind to valid, legal, traceable evidence IDs. Referencing
+  still-valid historical evidence across days is permitted. Clearly distinguish
+  facts, analysis, and hypotheses; never present unproven causality as fact.
+  Data without official comparison (such as `NOT_COMPARED`) is not treated as
+  erroneous by default, but its status must remain explicit and its report use
+  must remain restricted. Never fabricate, zero-fill, or present synthetic
+  fixtures as live observations.
+- **Red Line 2 (Authorization & Safety)**: Never bypass data-use rights,
+  read-only non-trading boundaries, or security controls. Keep API keys,
+  restricted raw source payloads, and raw provider price levels strictly in
+  local environment variables and private stores outside Git; never commit them
+  to Git, logs, or public receipts, or send unauthorized payloads to external
+  models.
+- **Red Line 3 (Honest Acceptance & Dual-Track Progress)**: Never mark offline
+  tests, synthetic fixtures, or controlled drills as live-run completion. Track
+  engineering progress (PRs/tests) separately from the real business milestones
+  below; every merged PR must state which real milestone it advanced (or why it
+  was still necessary if none advanced).
 
-For operation `p4firstdata-daily-20261205-v1`, apply these request budgets.
+### Real Business Milestone Definitions
 
-| Work | Maximum | Required handling |
-| --- | --- | --- |
-| 369 archive | 3 requests | Fetch `000001.SH`, `399001.SZ` and `399006.SZ` from `api.369.top`, both sessions (`2026-12-03`, `2026-12-04`) per symbol. Only the approved index transport may read `DATA369_API_KEY` in memory and send `X-API-Key` to that host. Persist via `IndexBarStore` and evaluate via `evaluate_369_market`. |
-| Verified core news | 3 requests | Fetch real items from `cninfo_disclosure` (`www.cninfo.com.cn`), `fed_press` (`www.federalreserve.gov`) and `hkex_news` (`www.hkex.com.hk`). Persist normalized `SourcedNewsItem` records via `MultiSourceNewsStore` and evaluate via `evaluate_multi_source_news`. |
-| Non-blocking final retries | 3 requests, 1 per source | Fetch `nvidia_ir` from `nvidianews.nvidia.com`. Accept official item URLs under `https://nvidianews.nvidia.com/`, `https://investor.nvidia.com/` and `https://blogs.nvidia.com/`. Use a clean, non-noreply SEC `User-Agent` for `sec_edgar` (`data.sec.gov`). Use free keyless BLS Public API v1 JSON for `bls_macro` (`api.bls.gov`). Record each repeat failure as `permanently_abandoned` with a clear, non-empty `abandoned_root_cause`. |
+1. **M1**: Obtain lawful, verifiable real A-share core data (benchmarks and
+   primary news), explicitly distinguishing interface connectivity,
+   `LIVE_FETCHED`, accuracy verification (`LIVE_VERIFIED`), and user acceptance.
+2. **M2**: Generate the first local three-part A-share daily brief using real
+   data and a real model, with human verification of substantive claims and
+   recorded evaluation samples/failures.
+3. **M3**: Validate missing/conflicting/error handling and linked corrections
+   (distinguishing controlled correction drills from real market corrections).
+4. **M4**: Deliver a real daily brief and linked correction to the user's
+   private phone channel (Telegram).
+5. **M5**: Deploy to an authorized VPS for unattended scheduled operation.
+6. **M6**: Complete **10 consecutive trading days** of real operation on phone
+   delivery, recording timeliness, omissions, outages, and correction latency.
+7. **M7**: Run targeted prompt, data, and event-tracking improvements grounded
+   in observed real-run failure records.
 
-Restrict dispatch to the seven named fetch hosts. Refuse private DNS addresses
-and redirects. Cap fetched and decompressed data at 2,097,152 bytes, transport
-at 15 seconds and freshness at 2,678,400 seconds. Use a durable, operation-bound
-journal resolved via `store.external_path` outside every Git checkout. Reserve
-each request on disk before dispatch, up to nine total. Failures, timeouts,
-interruptions and unknown outcomes consume reservations. Preserve them across
-repairs and restarts. Leave PR #23's journal untouched.
+## Historical P4FIRSTDATA Package (Closed)
 
-Before each reservation, verify the original base HEAD and branch, both entry
-digest bindings and the staged protected snapshot. Require full offline
-validation `PASS`, independent read-only Reviewer `PASS` and separate read-only
-Pre-Probe Release Checker `PREPROBE_READY` for that snapshot. Missing, `BLOCK`
-or digest-mismatched entry, review or pre-probe receipts stop the operation.
-Require explicit `--allow-network`. Refuse `--ci` or a set `CI`,
-`GITHUB_ACTIONS` or `SSLKEYLOGFILE`. Refuse custom callbacks, clocks or journals
-in live mode. A changed snapshot requires fresh validation, review and
-pre-probe release. The single package-wide repair cycle (`repair_limit = 1`)
-covers code and documentation together. Dispatch grants no code edits. Stop
-for explicit human escalation before a second cycle or any R2+ code repair.
+P4FIRSTDATA executed its operator-authorized nine-request live capture at
+`c71089a65f099ae9c8a2e54409f8e064727b77e8`. The sanitized receipt is
+`docs/evidence/p4firstdata-observation.json`, the four-actor review ledger is
+`docs/reviews/p4firstdata-ledger.json`, and the closed contract is
+`contracts/p4firstdata_daily.toml`. The runtime allowance is closed. Alignment
+with PR #24 (`1dc6ecb`) retired the per-package `tools/governance_contract.py`
+script in favor of PR #24's lightweight CI workflow.
+`market_intelligence/daily_live.py` fails closed against live re-dispatch.
 
-Render the deterministic three-part daily brief locally without a model in a
-private location resolved through `store.external_path` outside Git checkouts.
-Never log, return or persist the key, including in exceptions, Git, receipts,
-SQLite or briefs. Publish only sanitized results in
-`docs/evidence/p4firstdata-observation.json`. Exclude raw payloads, index
-levels, changes and returns, article titles, URLs, cookies and local paths from
-Git evidence. Use `docs/reviews/p4firstdata-ledger.json` as the single
-append-only ledger with four distinct valid UUIDs for entry, review, pre-probe
-release and final release.
-
-Only verified news sources advance live primary news coverage. BLS success
-counts solely as `macro_data` and never as news `live_verified`. The 369
-archive supplies provider archive cells with `official_comparison = NOT_COMPARED`
-unless separately compared. Dated end-to-end live MVP runs stay `0/3`.
-Defer Gemini product research, review and editing to the next package and
-private Telegram delivery to the final step. An operator-local interactive
-model trial draft outside this package cannot count as product model acceptance.
-Paid services, product model API calls, Telegram delivery, scheduled collection,
-trading, broker operations, VPS operations and automatic merge are prohibited.
-
-Run `test_daily_live.py` and `test_governance_contract.py` with stubbed
-transport, the full offline product suite and all historical modern governance
-suites. Exercise receipt and dispatch refusals, missing and leaked keys using
-synthetic values, private DNS, redirects, oversize responses, gzip bombs, a
-second final retry per source and custom live callbacks, clocks or journals.
-Run `pip check`, `mvp demo --json`, `mvp_core preflight` and `git diff --check`.
-After the terminal `COMPLETED` observation, obtain independent read-only Final
-Release Checker `LOCAL_READY_FOR_PR` under the fourth UUID and offline
-`governance_contract.py gate --contract contracts/p4firstdata_daily.toml --ci`
-`PASS`. Require exact-head Ubuntu and Windows offline CI, including the three
-governance commands and offline suites, before human merge. CI never reads the
-key or makes live requests. Roll back by reviewed revert on the protected
-human-merge path. Never delete, move or reset the journal to replenish budgets.
-
-## Historical P4LIVENEWS (Merged)
-## P4LIVENEWS Six-Source Live Primary News Probe
+## Historical P4LIVENEWS Six-Source Live Primary News Probe (Merged)
 
 Start from human-merged PR #22 (`ae53521b9273d1bd74f8b17dd2730470b324820d`)
 on `stage6-live-news-probe`. Read Blueprint v1 (`BLUEPRINT.md`),

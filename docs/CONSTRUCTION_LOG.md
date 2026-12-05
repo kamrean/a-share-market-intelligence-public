@@ -2359,3 +2359,25 @@ classes and enforced `fresh_items + out_of_scope_items <= 500` for `nvidia_ir`
 in `market_intelligence/daily_live.py`. New `subTest` cases preserved the
 suite counts of `31` focused product, `1159` total product, and `152`
 governance tests.
+
+Independent R3 Reviewer `01a24459-b5bf-7943-bc96-4bac338a0f5b` returned
+`PASS`, and Pre-Probe Release Checker `01a2445c-caeb-7532-83b5-4751fa0f2953`
+returned `PREPROBE_READY`. The [sanitized observation](evidence/p4firstdata-observation.json)
+records `9/9` bounded `official_https` requests, `6/6` index cells, `4/4`
+live-verified news sources including recovered `nvidia_ir`, `2/2` recovered
+`bls_macro` monthly series and permanent abandonment of `sec_edgar` after HTTP 403
+(receipt SHA-256 `9abd9dccd640ec384d48cc8013eddf43f2498fcdab1a478c980389fda6b99e5c`,
+private brief SHA-256 `ddf52f56d69e18ef8a96bdafbf5b9739ad0bb3fd44ffb6c1c9ce63f6c0194713`).
+Commit `c71089a65f099ae9c8a2e54409f8e064727b77e8` records Final Release
+Checker `01a24461-199f-7231-9234-11d47762e09e` and its `LOCAL_READY_FOR_PR`
+verdict in the [review ledger](reviews/p4firstdata-ledger.json). The operator
+manually confirmed that all three `2026-12-04` closes exactly matched the
+official exchange publications, and the operator-local `gpt-6.2-astra` trial
+brief review (`01a24461-1bf9-71c1-927c-566fe0fa4b89`) provided M2 presentation
+and depth feedback outside product acceptance. Alignment with PR #24
+(`1dc6ecb0ccb86682ed3ea375b7a7bce11dc3bc75`) preserves its
+`.github/workflows/governance.yml` and permanent `AGENTS.md` North Star verbatim,
+retires `tools/governance_contract.py` and `tests/governance/test_governance_contract.py`
+from CI, and keeps `market_intelligence/daily_live.py` fail-closed against live
+re-dispatch on `main`, with milestone updates and M2 feedback tracked in
+[delivery status](../project-state/DELIVERY_STATUS.md).
