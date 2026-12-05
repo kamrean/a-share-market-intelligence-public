@@ -10,6 +10,16 @@ a portfolio, and it does not promise investment returns.
 
 ## Current Status
 
+**P4FIRSTDATA** is the active Tier-D package on `stage7-first-daily-live`.
+Its nine-request budget covers one two-session archive query for each of three
+A-share benchmarks, one fetch for each of three verified news sources and one
+non-blocking final retry for each of three previously abandoned sources. The
+three-part brief stays private and uses no model. Dated end-to-end live MVP
+runs remain 0/3. See the [frozen contract](contracts/p4firstdata_daily.toml),
+[package notes](docs/P4FIRSTDATA_DAILY.md),
+[daily runner](market_intelligence/daily_live.py) and
+[shared governance entrypoint](tools/governance_contract.py).
+
 **Run the offline research demo** with Python 3.12 from the checkout:
 
 ```text
@@ -32,7 +42,7 @@ Run the offline readiness preflight with:
 python -B -m market_intelligence.mvp_core preflight
 ```
 
-Current live-verified core coverage remains 0/3. Normal collection, model
+At the PR #23 base, live-verified A-share index coverage was 0/3. Normal collection, model
 research, Telegram, trading and VPS are not enabled. The bounded P4FED
 checkpoint has a [source audit](docs/P4_LIVE_SOURCE_READINESS.md) and a
 [sanitized result](docs/evidence/p4fed-observation.json). A news observation
@@ -66,14 +76,12 @@ a three-attempt limit for future onboarding. At merge, live primary-news
 verification stood at 0/1 and dated end-to-end live runs at 0/3. See the
 [P4MULTI multi-source notes](docs/P4MULTI_NEWS_SOURCES.md).
 
-P4LIVENEWS is the active Tier-D package on `stage6-live-news-probe`. Its bounded
-probe permits up to five attempts per source, including the initial attempt,
-and 30 requests overall. Each attempt requires approval for the exact staged
-snapshot and a durable reservation before dispatch. The package permits only
-the six named news probes. Credential access, model calls, Telegram, scheduled
-runs, trading and VPS remain closed. A-share three-index live coverage and dated
-end-to-end live MVP runs each remain 0/3. See the
-[frozen contract](contracts/p4livenews_probe.toml),
+P4LIVENEWS was human-merged in PR #23 (`7413f1b`). Its six-source probe
+verified CNINFO disclosures, Federal Reserve press releases and HKEX news.
+NVIDIA, SEC EDGAR and BLS each exhausted five attempts. The probe used 18 of
+30 requests and its allowance is closed. See the
+[sanitized observation](docs/evidence/p4livenews-observation.json),
+[historical contract](contracts/p4livenews_probe.toml),
 [probe notes](docs/P4LIVENEWS_PROBE.md),
 [bounded fetcher](market_intelligence/multi_source_fetch.py) and
 [governance checks](tools/governance_p4livenews.py).
@@ -442,15 +450,16 @@ No background scheduler runs the sweep, so the operator must invoke it.
 
 ## Local Validation
 
-Tests are offline and use temporary Git repositories and SQLite stores. Test
-transports cannot authorize live verification. CI makes no product HTTP requests.
+Tests are offline and use temporary Git repositories and SQLite stores. CI
+runs the suites and all three governance commands without live requests or
+reads of `DATA369_API_KEY`.
 
 ```text
 python -m unittest discover -s tests/governance -p test_*.py -v
 python -m unittest discover -s tests/product -p test_*.py -v
-python tools/governance_p4livenews.py check
-python tools/governance_p4livenews.py snapshot
-python tools/governance_p4livenews.py gate
+python tools/governance_contract.py check --contract contracts/p4firstdata_daily.toml --ci
+python tools/governance_contract.py snapshot --contract contracts/p4firstdata_daily.toml --ci
+python tools/governance_contract.py gate --contract contracts/p4firstdata_daily.toml --ci
 git diff --check
 ```
 
@@ -459,11 +468,11 @@ subsequent P4D and operator probes are closed historical diagnostics, not
 permissions or ready integrations. Their outcomes and exhausted quotas remain
 unchanged. See [the historical recovery plan](docs/BAOSTOCK_PROTOCOL_RECOVERY.md).
 
-The P4LIVENEWS scope check and snapshot use the staged candidate. Before each
-local probe attempt, the governance checks require full offline validation,
-independent review and separate pre-probe release for that snapshot. Final
-release requires all six terminal outcomes, followed by offline CI on the exact
-PR head on Ubuntu and Windows and human merge.
+Before each P4FIRSTDATA request reservation, governance verifies the original
+base and branch, the entry verdict and both digests, and full offline validation,
+independent review and separate pre-probe release for the staged snapshot.
+The terminal `COMPLETED` observation precedes final release. The offline gate
+and exact-head Ubuntu and Windows CI must pass before human merge.
 
 ## Review and Publication
 

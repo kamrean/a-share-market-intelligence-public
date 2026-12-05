@@ -1,0 +1,116 @@
+schema_version = 1
+package = "P4FIRSTDATA"
+base = "7413f1b988f1ec3648d1dc792f3d51f4279683e4"
+branch = "stage7-first-daily-live"
+dependency_pr = 23
+tier = "D"
+human_merge_required = true
+auto_merge_allowed = false
+repair_limit = 1
+planning = ["AGENTS.md", "START_CONSTRUCTION_PROMPT.md", "contracts/p4firstdata_daily.toml"]
+mutable = [
+  ".github/workflows/governance.yml",
+  "AGENTS.md",
+  "README.md",
+  "START_CONSTRUCTION_PROMPT.md",
+  "docs/CONSTRUCTION_LOG.md",
+]
+additions = [
+  "contracts/p4firstdata_daily.toml",
+  "docs/P4FIRSTDATA_DAILY.md",
+  "docs/evidence/p4firstdata-observation.json",
+  "docs/reviews/p4firstdata-ledger.json",
+  "market_intelligence/daily_live.py",
+  "tests/product/test_daily_live.py",
+  "tests/governance/test_governance_contract.py",
+  "tools/governance_contract.py",
+]
+attestations = [
+  "docs/reviews/p4firstdata-ledger.json",
+  "docs/evidence/p4firstdata-observation.json",
+]
+
+[operation]
+id = "p4firstdata-daily-20261205-v1"
+sessions = ["2026-12-03", "2026-12-04"]
+index_symbols = ["000001.SH", "399001.SZ", "399006.SZ"]
+core_news_sources = ["cninfo_disclosure", "fed_press", "hkex_news"]
+final_retry_sources = ["nvidia_ir", "sec_edgar", "bls_macro"]
+index_max_requests = 3
+core_news_max_requests = 3
+final_retry_per_source_max_attempts = 1
+final_retry_max_requests = 3
+max_total_requests = 9
+key_env_var = "DATA369_API_KEY"
+allowed_hosts = [
+  "api.369.top",
+  "www.cninfo.com.cn",
+  "www.federalreserve.gov",
+  "www.hkex.com.hk",
+  "nvidianews.nvidia.com",
+  "data.sec.gov",
+  "api.bls.gov",
+]
+nvidia_allowed_prefixes = ["https://nvidianews.nvidia.com/", "https://investor.nvidia.com/", "https://blogs.nvidia.com/"]
+bls_macro_capability_type = "macro_data"
+redirect = false
+paid = false
+persist_raw_payload_in_git = false
+require_abandoned_root_cause = true
+product_model_enabled = false
+telegram_delivery_enabled = false
+max_fetch_bytes = 2097152
+transport_timeout_seconds = 15
+freshness_seconds = 2678400
+scope = """
+Implement the first daily live pipeline in market_intelligence/daily_live.py. Use tools/governance_contract.py as the shared contract-driven governance entrypoint and docs/reviews/p4firstdata-ledger.json as the single append-only review and release ledger.
+Fetch 000001.SH, 399001.SZ and 399006.SZ from api.369.top, covering 2026-12-03 and 2026-12-04 in one archive request per symbol. Only the authorized live index transport may read DATA369_API_KEY into memory and send it as X-API-Key to api.369.top. Never log, return or store the key, including in Git, SQLite or briefs. Persist bars via IndexBarStore and evaluate them with evaluate_369_market.
+Fetch real items from the live-verified cninfo_disclosure, fed_press and hkex_news sources. Persist normalized SourcedNewsItem records via MultiSourceNewsStore and evaluate them with evaluate_multi_source_news.
+Run a non-blocking final retry sidecar with one attempt per previously abandoned source. For nvidia_ir, fetch from nvidianews.nvidia.com and accept official item URLs only under nvidia_allowed_prefixes. For sec_edgar, use a clean, non-noreply SEC User-Agent. For bls_macro, use free keyless BLS Public API v1 JSON and register success strictly as macro_data. Mark each source that fails again permanently_abandoned with a clear, non-empty abandoned_root_cause.
+Render a deterministic three-part daily brief locally without a model, to a private path resolved via store.external_path outside every Git checkout. Emit only sanitized results in docs/evidence/p4firstdata-observation.json.
+"""
+reservation = """
+Use a durable external attempt journal bound to p4firstdata-daily-20261205-v1 and resolved via store.external_path outside every Git checkout. Reserve every request on disk before dispatch. Allow at most 3 index requests, 3 core news requests and 3 final retry requests, at most 1 per final retry source and 9 total.
+Failed, timed-out, interrupted or unknown requests consume their reservations. Never reset the journal across repairs or restarts. Preserve PR #23's journal untouched.
+"""
+dispatch_gate = """
+Before implementation, require independent Entry/Prompt Auditor PASS in docs/reviews/p4firstdata-ledger.json bound to the digest of the three frozen planning files and the contract SHA-256.
+Before reserving each attempt, verify the original PR #23 base HEAD 7413f1b988f1ec3648d1dc792f3d51f4279683e4 on branch stage7-first-daily-live and recheck the entry PASS and both digest bindings. For the exact staged protected snapshot require full offline validation PASS, independent read-only Reviewer PASS and separate read-only Pre-Probe Release Checker PREPROBE_READY.
+Refuse any missing, BLOCK or digest-mismatched entry, review or pre-probe receipt before reservation. A changed protected snapshot requires fresh full offline validation, independent review and separate pre-probe release.
+Before reservation, require explicit --allow-network outside CI. Refuse --ci and refuse when CI, GITHUB_ACTIONS or SSLKEYLOGFILE is set. Live mode must reject custom callbacks, clocks and journals.
+"""
+receipts = """
+Write sanitized results only to docs/evidence/p4firstdata-observation.json. Record entry, review, pre-probe release and final release in the single append-only docs/reviews/p4firstdata-ledger.json using four distinct valid agent UUIDs, one per role.
+Keep secrets, keys, raw payloads, index levels, changes or returns, article titles or headlines, article URLs, cookies and local filesystem paths out of Git. The private brief and data stores stay outside Git checkouts.
+"""
+
+[boundary]
+immutables = """
+Only the five named mutable paths are exempt. Every other PR #23 baseline file must remain byte-for-byte unchanged, including market_intelligence/multi_source_fetch.py, market_intelligence/multi_source_news.py, market_intelligence/data369_daily.py, market_intelligence/index_brief_369.py, market_intelligence/primary_news_brief.py and all historical governance scripts, tests, contracts and receipts. Create only the named additions.
+"""
+prohibitions = """
+Keep secrets and API keys out of Git, logs, exceptions and receipts. Keep raw news and index levels out of Git. Prohibit paid services and product model API calls. Defer the Gemini adapter to the next package. Any operator-local interactive model trial draft outside this package is separate and cannot count as product model acceptance.
+Defer Telegram delivery to the final step. Scheduled collection, trading, broker operations, VPS operations and automatic merge are prohibited.
+In .github/workflows/governance.yml switch only the three offline commands from governance_p4livenews.py to tools/governance_contract.py. Run check, snapshot and gate each with --contract contracts/p4firstdata_daily.toml --ci.
+"""
+denominators = """
+Only verified news sources can advance live primary news coverage. BLS Public API v1 success counts strictly as macro_data and never as news live_verified. 369 archive capture establishes provider archive cells. Set official_comparison = NOT_COMPARED unless separately compared.
+Dated end-to-end live MVP runs remain 0/3 because Gemini product research, review and editing and private Telegram delivery remain disabled.
+"""
+stopping_rule = """
+repair_limit = 1 covers all in-scope code and documentation repairs combined. Live dispatch never authorizes unapproved code edits. Stop and escalate to a human before a second cycle or any R2+ code repair. An explicitly authorized repair requires fresh full offline validation, independent review and separate pre-probe release before further dispatch. Never reset the external journal.
+"""
+next_gate = """
+After recording the terminal COMPLETED sanitized observation, require an independent read-only Final Release Checker with a distinct fourth valid UUID to record LOCAL_READY_FOR_PR in the ledger. Require offline governance_contract.py gate --contract contracts/p4firstdata_daily.toml --ci PASS, exact-head Ubuntu and Windows offline CI PASS and human merge.
+"""
+
+[validation]
+local = [
+  "Run the focused tests/product/test_daily_live.py and tests/governance/test_governance_contract.py suites offline with stubbed transport, then the full offline product suite and all historical modern governance suites.",
+  "Test refusal before reservation for missing, BLOCK or digest-mismatched entry, review or pre-probe receipts, missing --allow-network, --ci, CI, GITHUB_ACTIONS and SSLKEYLOGFILE.",
+  "Using synthetic values only, test refusal of a missing DATA369_API_KEY and rejection of a leaked key. Verify that keys cannot escape into logs, exceptions, returned values, SQLite, briefs or receipts.",
+  "Test private DNS, redirect, oversized response and gzip-bomb refusal. Verify refusal of a second attempt for each final retry source and refusal of custom callbacks, clocks and journals in live mode.",
+  "Run pip check, mvp demo --json, mvp_core preflight and git diff --check.",
+]
+ci = "Run strictly offline check --ci, snapshot --ci, gate --ci and the offline test suites on Ubuntu and Windows. Each governance command selects contracts/p4firstdata_daily.toml with --contract. CI never reads DATA369_API_KEY or performs live network requests."
+rollback = "Use a standard reviewed revert on the protected human-merge path. Never delete, move or reset the external attempt journal to replenish live request budgets."
