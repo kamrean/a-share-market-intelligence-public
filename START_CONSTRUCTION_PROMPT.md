@@ -1,3 +1,14 @@
+# Construction Entry
+
+Read `AGENTS.md` for the permanent project North Star, red lines, milestone
+definitions and PR #24's lightweight governance. Read
+`project-state/DELIVERY_STATUS.md` for the current goal, evidence and blockers.
+
+P4FIRSTDATA is a closed historical operation. Its capture at `c71089a` is
+recorded in `docs/evidence/p4firstdata-observation.json`. It has no active
+runtime allowance. The entries below preserve earlier construction instructions.
+
+## Historical P4LIVENEWS entry (merged)
 # P4LIVENEWS Six-Source Live Primary News Probe
 
 Start at human-merged PR #22 (`ae53521b9273d1bd74f8b17dd2730470b324820d`) on

@@ -1,0 +1,81 @@
+{
+  "core_news": {
+    "cninfo_disclosure": {
+      "capability_type": "primary_news",
+      "fresh_items": 30,
+      "status": "live_verified"
+    },
+    "fed_press": {
+      "capability_type": "primary_news",
+      "fresh_items": 15,
+      "status": "live_verified"
+    },
+    "hkex_news": {
+      "capability_type": "primary_news",
+      "fresh_items": 10,
+      "status": "live_verified"
+    }
+  },
+  "dated_mvp_runs": 0,
+  "final_retries": {
+    "bls_macro": {
+      "capability_type": "macro_data",
+      "series_obtained": 2,
+      "status": "macro_data_verified"
+    },
+    "nvidia_ir": {
+      "capability_type": "primary_news",
+      "fresh_items": 20,
+      "out_of_scope_host_class": "none",
+      "out_of_scope_items": 0,
+      "status": "live_verified"
+    },
+    "sec_edgar": {
+      "abandoned_root_cause": "The official endpoint returned HTTP 403. The final request for sec_edgar was consumed.",
+      "capability_type": "primary_news",
+      "failure_code": "http_status_403",
+      "failure_reason": "The official endpoint returned HTTP 403.",
+      "fresh_items": 0,
+      "status": "permanently_abandoned"
+    }
+  },
+  "indices": {
+    "000001.SH": {
+      "obtained_cells": 2,
+      "official_comparison": "NOT_COMPARED",
+      "status": "obtained"
+    },
+    "399001.SZ": {
+      "obtained_cells": 2,
+      "official_comparison": "NOT_COMPARED",
+      "status": "obtained"
+    },
+    "399006.SZ": {
+      "obtained_cells": 2,
+      "official_comparison": "NOT_COMPARED",
+      "status": "obtained"
+    }
+  },
+  "live_verified_news_sources": [
+    "cninfo_disclosure",
+    "fed_press",
+    "hkex_news",
+    "nvidia_ir"
+  ],
+  "local_brief_sha256": "ddf52f56d69e18ef8a96bdafbf5b9739ad0bb3fd44ffb6c1c9ce63f6c0194713",
+  "market_status": "PASS",
+  "news_status": "PASS",
+  "obtained_cells": 6,
+  "official_comparison": "NOT_COMPARED",
+  "operation_id": "p4firstdata-daily-20261205-v1",
+  "package": "P4FIRSTDATA",
+  "product_model_enabled": false,
+  "schema_version": 1,
+  "snapshot_id": "01cb0e6ee811caa1bef5248a48a7bdeb112303fc82a11d4f60a4cc6c06774d1e",
+  "status": "COMPLETED",
+  "telegram_delivery_enabled": false,
+  "total_requests_used": 9,
+  "transport_mode": "official_https",
+  "zero_raw_payloads_in_git": true,
+  "zero_secrets_in_receipt": true
+}

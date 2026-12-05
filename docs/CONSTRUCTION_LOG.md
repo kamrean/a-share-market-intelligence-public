@@ -2309,3 +2309,75 @@ governance defects on snapshot `057424698de6d05449ad707efac09be5c8b6e4d49dbcd2f1
 and requested that the request table in `docs/P4LIVENEWS_PROBE.md` match
 `SOURCE_STRATEGIES`. Under operator authorization, Codex Builder aligned all six
 rows with zero code changes.
+
+### P4FIRSTDATA First Live No-Model Daily Brief & Final 3-Source Retry
+
+P4FIRSTDATA starts from human-merged P4LIVENEWS PR #23 (`7413f1b`) on
+`stage7-first-daily-live`. Independent Entry/Prompt Auditor
+`01a2424b-ac2e-7f31-82f3-21f5b8b9b741` recorded `PASS` for planning snapshot
+`518201468419e5f5c4e4a2da02c4d8368cf7ab935c752c73b8bc1075eda1c052` and
+the frozen contract SHA-256 in the [single append-only ledger](reviews/p4firstdata-ledger.json).
+
+The lean `daily_live.py` runner uses shared `governance_contract.py` checks
+and a nine-request cap. Three 369 index requests cover both sessions, with
+`DATA369_API_KEY` held in memory only by the 369 transport. Three requests
+cover verified core news. The non-blocking final retry sidecar allows one
+attempt each for NVIDIA, SEC EDGAR and BLS. The brief stays local and uses
+no model. Product Gemini work is deferred to the next package and private
+Telegram delivery to the final step. Dated end-to-end live MVP runs stay 0/3.
+
+Independent Reviewer `01a24261-a350-7581-99f8-3c550ce8b6c5` returned `BLOCK`
+on snapshot `2c31911a3d01642eea1270bf1c8e1923e65982583a8e95dbc7d9f22a14d7ab8c`
+with four findings. Under the single contract-authorized R1 repair, Codex
+Builders working on disjoint files raised the validation minima to
+`30 / 1158 / 152` (focused product, total product, total governance), enforced
+the two-calendar-month freshness bound for BLS monthly macro series, preserved
+`out_of_scope_host_class` on mixed verified `nvidia_ir` feeds, and explicitly
+reported sector and constituent data as unavailable in Part 3 of both the
+Markdown and JSON private briefs.
+
+Independent Re-Reviewer `01a24272-45b7-7253-8e01-1eba86bdf6dd` closed the R1
+validation minima, BLS freshness, and Part 3 disclosure findings on snapshot
+`2dbe6065786a6ce7bad873145c11793bbb5de3f2a041c84f8574c9cc6035d850`.
+The Re-Reviewer reported that `_capture_body` supplied the private dispatch
+token when `transport is None`, the runner read `DATA369_API_KEY` before
+checking for pending index requests, and `nvidia_ir` allowed
+`out_of_scope_items=1` with `mixed` or `failure_code="out_of_scope_items"`
+with zero excluded items. Under explicit operator authorization for R2, Codex
+Builders removed implicit token minting from `_capture_body`, limited
+`DATA369_API_KEY` reads to pending `api.369.top` index requests, tightened
+the `nvidia_ir` out-of-scope count and class invariants, aligned
+`validation_minima` to `31 / 1159 / 152`, and added regression tests.
+
+Independent R2 Re-Reviewer `01a24291-c9c8-7281-9357-c3c5b29be161` verified
+all R2 repairs and found no P0 or runtime defects. The reviewer found that
+`validate_observation` accepted synthetic JSON when `nvidia_ir` had more than
+500 combined `fresh_items` and `out_of_scope_items`, or when `bls_macro`
+included `out_of_scope_items`. Under the operator-approved hybrid closure
+plan, R3 set an explicit `failure_code` allowlist for each of the five target
+classes and enforced `fresh_items + out_of_scope_items <= 500` for `nvidia_ir`
+in `market_intelligence/daily_live.py`. New `subTest` cases preserved the
+suite counts of `31` focused product, `1159` total product, and `152`
+governance tests.
+
+Independent R3 Reviewer `01a24459-b5bf-7943-bc96-4bac338a0f5b` returned
+`PASS`, and Pre-Probe Release Checker `01a2445c-caeb-7532-83b5-4751fa0f2953`
+returned `PREPROBE_READY`. The [sanitized observation](evidence/p4firstdata-observation.json)
+records `9/9` bounded `official_https` requests, `6/6` index cells, `4/4`
+live-verified news sources including recovered `nvidia_ir`, `2/2` recovered
+`bls_macro` monthly series and permanent abandonment of `sec_edgar` after HTTP 403
+(receipt SHA-256 `9abd9dccd640ec384d48cc8013eddf43f2498fcdab1a478c980389fda6b99e5c`,
+private brief SHA-256 `ddf52f56d69e18ef8a96bdafbf5b9739ad0bb3fd44ffb6c1c9ce63f6c0194713`).
+Commit `c71089a65f099ae9c8a2e54409f8e064727b77e8` records Final Release
+Checker `01a24461-199f-7231-9234-11d47762e09e` and its `LOCAL_READY_FOR_PR`
+verdict in the [review ledger](reviews/p4firstdata-ledger.json). The operator
+manually confirmed that all three `2026-12-04` closes exactly matched the
+official exchange publications, and the operator-local `gpt-6.2-astra` trial
+brief review (`01a24461-1bf9-71c1-927c-566fe0fa4b89`) provided M2 presentation
+and depth feedback outside product acceptance. Alignment with PR #24
+(`1dc6ecb0ccb86682ed3ea375b7a7bce11dc3bc75`) preserves its
+`.github/workflows/governance.yml` and permanent `AGENTS.md` North Star verbatim,
+retires `tools/governance_contract.py` and `tests/governance/test_governance_contract.py`
+from CI, and keeps `market_intelligence/daily_live.py` fail-closed against live
+re-dispatch on `main`, with milestone updates and M2 feedback tracked in
+[delivery status](../project-state/DELIVERY_STATUS.md).

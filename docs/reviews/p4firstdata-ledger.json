@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "package": "P4FIRSTDATA",
+  "entry": {
+    "role": "entry_and_prompt_auditor",
+    "agent_id": "01a2424b-ac2e-7f31-82f3-21f5b8b9b741",
+    "verdict": "PASS",
+    "read_only": true,
+    "planning_snapshot": "518201468419e5f5c4e4a2da02c4d8368cf7ab935c752c73b8bc1075eda1c052",
+    "contract_sha256": "dcbbc786c290ac9144aa946f2d81f7d21fec7e296c9ce1259f22a9d09f429532",
+    "runtime_authority": false
+  },
+  "validation": {
+    "role": "builder_validation",
+    "agent_id": "coordinator",
+    "verdict": "PASS",
+    "offline": true,
+    "snapshot_id": "01cb0e6ee811caa1bef5248a48a7bdeb112303fc82a11d4f60a4cc6c06774d1e",
+    "source_requests": 0,
+    "dated_run_count": 0,
+    "focused_product": 31,
+    "product_collected": 1159,
+    "product_total": 1159,
+    "product_skips": 1,
+    "governance_total": 152
+  },
+  "review": {
+    "role": "reviewer",
+    "agent_id": "01a24459-b5bf-7943-bc96-4bac338a0f5b",
+    "verdict": "PASS",
+    "read_only": true,
+    "snapshot_id": "01cb0e6ee811caa1bef5248a48a7bdeb112303fc82a11d4f60a4cc6c06774d1e",
+    "findings": [],
+    "validation_sha256": "d289007fc17992211b3a51c86696be076ec42c8aa2aed10f31f2780ce8580d6f"
+  },
+  "preprobe_release": {
+    "role": "preprobe_release_checker",
+    "agent_id": "01a2445c-caeb-7532-83b5-4751fa0f2953",
+    "verdict": "PREPROBE_READY",
+    "read_only": true,
+    "snapshot_id": "01cb0e6ee811caa1bef5248a48a7bdeb112303fc82a11d4f60a4cc6c06774d1e",
+    "max_total_requests": 9,
+    "final_retry_per_source_max_attempts": 1,
+    "review_sha256": "13c32d684aa84fdbfc7752224667890a1d70a0b594c2e740c358ea3989b5b0f7"
+  },
+  "release": {
+    "role": "release_checker",
+    "agent_id": "01a24461-199f-7231-9234-11d47762e09e",
+    "verdict": "LOCAL_READY_FOR_PR",
+    "read_only": true,
+    "snapshot_id": "01cb0e6ee811caa1bef5248a48a7bdeb112303fc82a11d4f60a4cc6c06774d1e",
+    "human_merge_required": true,
+    "runtime_authority": false,
+    "remote_ci": "NOT_RUN_AT_SNAPSHOT",
+    "preprobe_sha256": "55be4d3d45b4d36870b7e252ffe36daec2c04dba7eb80b817d0a2d7662cbe45d",
+    "observation_sha256": "9abd9dccd640ec384d48cc8013eddf43f2498fcdab1a478c980389fda6b99e5c"
+  }
+}

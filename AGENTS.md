@@ -56,6 +56,17 @@ dynamic stage state here.
 7. **M7**: Run targeted prompt, data, and event-tracking improvements grounded
    in observed real-run failure records.
 
+## Historical P4FIRSTDATA Package (Closed)
+
+P4FIRSTDATA executed its operator-authorized nine-request live capture at
+`c71089a65f099ae9c8a2e54409f8e064727b77e8`. The sanitized receipt is
+`docs/evidence/p4firstdata-observation.json`, the four-actor review ledger is
+`docs/reviews/p4firstdata-ledger.json`, and the closed contract is
+`contracts/p4firstdata_daily.toml`. The runtime allowance is closed. Alignment
+with PR #24 (`1dc6ecb`) retired the per-package `tools/governance_contract.py`
+script in favor of PR #24's lightweight CI workflow.
+`market_intelligence/daily_live.py` fails closed against live re-dispatch.
+
 ## Historical P4LIVENEWS Six-Source Live Primary News Probe (Merged)
 
 Start from human-merged PR #22 (`ae53521b9273d1bd74f8b17dd2730470b324820d`)

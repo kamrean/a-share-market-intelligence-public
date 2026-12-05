@@ -10,6 +10,19 @@ a portfolio, and it does not promise investment returns.
 
 ## Current Status
 
+See [delivery status](project-state/DELIVERY_STATUS.md) for current milestones,
+blockers and next steps. **P4FIRSTDATA** completed `9/9` bounded requests.
+The operator manually confirmed that all `3/3` A-share index closes for
+`2026-12-04` exactly matched the official exchange closes. The
+[sanitized observation](docs/evidence/p4firstdata-observation.json) records
+`4/4` live-verified primary news sources including recovered `nvidia_ir`,
+`2/2` recovered `bls_macro` monthly series and permanent abandonment of
+`sec_edgar`. The [daily runner](market_intelligence/daily_live.py) produced a
+private no-model brief outside Git. It recorded `product_model_enabled = false`
+and `telegram_delivery_enabled = false`. Dated live MVP runs remain `0/3`.
+See the [package notes](docs/P4FIRSTDATA_DAILY.md) and
+[historical contract](contracts/p4firstdata_daily.toml).
+
 **Run the offline research demo** with Python 3.12 from the checkout:
 
 ```text
@@ -32,7 +45,7 @@ Run the offline readiness preflight with:
 python -B -m market_intelligence.mvp_core preflight
 ```
 
-Current live-verified core coverage remains 0/3. Normal collection, model
+At the PR #23 base, live-verified A-share index coverage was 0/3. Normal collection, model
 research, Telegram, trading and VPS are not enabled. The bounded P4FED
 checkpoint has a [source audit](docs/P4_LIVE_SOURCE_READINESS.md) and a
 [sanitized result](docs/evidence/p4fed-observation.json). A news observation
@@ -66,14 +79,12 @@ a three-attempt limit for future onboarding. At merge, live primary-news
 verification stood at 0/1 and dated end-to-end live runs at 0/3. See the
 [P4MULTI multi-source notes](docs/P4MULTI_NEWS_SOURCES.md).
 
-P4LIVENEWS is the active Tier-D package on `stage6-live-news-probe`. Its bounded
-probe permits up to five attempts per source, including the initial attempt,
-and 30 requests overall. Each attempt requires approval for the exact staged
-snapshot and a durable reservation before dispatch. The package permits only
-the six named news probes. Credential access, model calls, Telegram, scheduled
-runs, trading and VPS remain closed. A-share three-index live coverage and dated
-end-to-end live MVP runs each remain 0/3. See the
-[frozen contract](contracts/p4livenews_probe.toml),
+P4LIVENEWS was human-merged in PR #23 (`7413f1b`). Its six-source probe
+verified CNINFO disclosures, Federal Reserve press releases and HKEX news.
+NVIDIA, SEC EDGAR and BLS each exhausted five attempts. The probe used 18 of
+30 requests and its allowance is closed. See the
+[sanitized observation](docs/evidence/p4livenews-observation.json),
+[historical contract](contracts/p4livenews_probe.toml),
 [probe notes](docs/P4LIVENEWS_PROBE.md),
 [bounded fetcher](market_intelligence/multi_source_fetch.py) and
 [governance checks](tools/governance_p4livenews.py).
@@ -442,15 +453,18 @@ No background scheduler runs the sweep, so the operator must invoke it.
 
 ## Local Validation
 
-Tests are offline and use temporary Git repositories and SQLite stores. Test
-transports cannot authorize live verification. CI makes no product HTTP requests.
+PR #24's `.github/workflows/governance.yml` runs the full governance and product
+test suites, both smoke checks below, and `git diff --check`. For the historical
+P4LIVENEWS regression, CI runs `tools/governance_p4livenews.py` in a separate
+detached checkout pinned to `7413f1b`. CI also checks that closed probes refuse
+runtime authorization under `--ci`. All checks run without live data requests
+or reads of `DATA369_API_KEY`.
 
 ```text
 python -m unittest discover -s tests/governance -p test_*.py -v
 python -m unittest discover -s tests/product -p test_*.py -v
-python tools/governance_p4livenews.py check
-python tools/governance_p4livenews.py snapshot
-python tools/governance_p4livenews.py gate
+python -B -m market_intelligence.mvp demo --json
+python -B -m market_intelligence.mvp_core preflight
 git diff --check
 ```
 
@@ -459,11 +473,12 @@ subsequent P4D and operator probes are closed historical diagnostics, not
 permissions or ready integrations. Their outcomes and exhausted quotas remain
 unchanged. See [the historical recovery plan](docs/BAOSTOCK_PROTOCOL_RECOVERY.md).
 
-The P4LIVENEWS scope check and snapshot use the staged candidate. Before each
-local probe attempt, the governance checks require full offline validation,
-independent review and separate pre-probe release for that snapshot. Final
-release requires all six terminal outcomes, followed by offline CI on the exact
-PR head on Ubuntu and Windows and human merge.
+The P4FIRSTDATA capture ran at `c71089a` before alignment with PR #24. Its
+now-closed procedure required base, branch, entry verdict and digest checks
+before each reservation, plus offline validation, independent review and
+pre-probe release for the staged snapshot. PR #24 alignment retired
+`tools/governance_contract.py` from CI. `market_intelligence/daily_live.py`
+continues to refuse live re-dispatch.
 
 ## Review and Publication
 
