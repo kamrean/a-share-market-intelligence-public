@@ -1,6 +1,62 @@
 # Project Work Rules
 
-## P4LIVENEWS Six-Source Live Primary News Probe
+## Permanent Project North Star, Boundaries & Milestones
+
+Before planning or proposing any work package, always read
+`project-state/DELIVERY_STATUS.md` for the current stage goal, active blockers,
+deferred items, real run evidence, and abandoned routes. Do not duplicate
+dynamic stage state here.
+
+- **Long-Term North Star**: Deliver a real, evidence-linked, correction-capable
+  A-share research daily brief on schedule to the user's phone for **10
+  consecutive trading days**. Faults and corrections observed during acceptance
+  must be recorded honestly rather than resetting the window to chase zero
+  errors; detecting, disclosing, correcting, and recovering from errors is part
+  of product acceptance.
+- **Permanent Non-Goals**: Never build brokerage integration, order placement,
+  position sizing, portfolio control, executable trade signals, or automated
+  trading. Do not build extra governance management systems, custom state
+  machines, or heavy automation frameworks beyond lightweight Markdown records
+  and existing tests.
+- **Red Line 1 (Evidence Integrity)**: Every verifiable substantive factual
+  claim must bind to valid, legal, traceable evidence IDs. Referencing
+  still-valid historical evidence across days is permitted. Clearly distinguish
+  facts, analysis, and hypotheses; never present unproven causality as fact.
+  Data without official comparison (such as `NOT_COMPARED`) is not treated as
+  erroneous by default, but its status must remain explicit and its report use
+  must remain restricted. Never fabricate, zero-fill, or present synthetic
+  fixtures as live observations.
+- **Red Line 2 (Authorization & Safety)**: Never bypass data-use rights,
+  read-only non-trading boundaries, or security controls. Keep API keys,
+  restricted raw source payloads, and raw provider price levels strictly in
+  local environment variables and private stores outside Git; never commit them
+  to Git, logs, or public receipts, or send unauthorized payloads to external
+  models.
+- **Red Line 3 (Honest Acceptance & Dual-Track Progress)**: Never mark offline
+  tests, synthetic fixtures, or controlled drills as live-run completion. Track
+  engineering progress (PRs/tests) separately from the real business milestones
+  below; every merged PR must state which real milestone it advanced (or why it
+  was still necessary if none advanced).
+
+### Real Business Milestone Definitions
+
+1. **M1**: Obtain lawful, verifiable real A-share core data (benchmarks and
+   primary news), explicitly distinguishing interface connectivity,
+   `LIVE_FETCHED`, accuracy verification (`LIVE_VERIFIED`), and user acceptance.
+2. **M2**: Generate the first local three-part A-share daily brief using real
+   data and a real model, with human verification of substantive claims and
+   recorded evaluation samples/failures.
+3. **M3**: Validate missing/conflicting/error handling and linked corrections
+   (distinguishing controlled correction drills from real market corrections).
+4. **M4**: Deliver a real daily brief and linked correction to the user's
+   private phone channel (Telegram).
+5. **M5**: Deploy to an authorized VPS for unattended scheduled operation.
+6. **M6**: Complete **10 consecutive trading days** of real operation on phone
+   delivery, recording timeliness, omissions, outages, and correction latency.
+7. **M7**: Run targeted prompt, data, and event-tracking improvements grounded
+   in observed real-run failure records.
+
+## Historical P4LIVENEWS Six-Source Live Primary News Probe (Merged)
 
 Start from human-merged PR #22 (`ae53521b9273d1bd74f8b17dd2730470b324820d`)
 on `stage6-live-news-probe`. Read Blueprint v1 (`BLUEPRINT.md`),
