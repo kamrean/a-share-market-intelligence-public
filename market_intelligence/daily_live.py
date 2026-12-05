@@ -351,7 +351,7 @@ def _private_write(path, data):
 
 
 def _data_dir():
-    return Path.home() / ".local" / "share" / "a-share-market-intelligence"
+    return (Path.home() / ".local" / "share" / "a-share-market-intelligence").resolve()
 
 
 class DailyLiveJournal:

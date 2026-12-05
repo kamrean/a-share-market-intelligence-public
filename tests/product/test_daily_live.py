@@ -101,7 +101,7 @@ class KeyReadForbidden(UserDict):
 
 class DailyLiveTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.enterContext(patch.object(Path, "home", return_value=self.root))
         # Swap the mapping itself so setup and teardown never inspect the actual environment.
         self.environment = {}
