@@ -21,7 +21,7 @@ import unicodedata
 
 from . import daily_live, index_brief_369 as market, multi_source_news as news, research, store
 from .daily_live import _check_live_environment, _data_dir, _guard_key, _private_write
-from .models import Invalid, exact, fingerprint, instant, stamp, utc_now
+from .models import Invalid, digest, exact, fingerprint, instant, stamp, utc_now
 from .multi_source_fetch import _PinnedHTTPS, _read_bounded_response, _remaining, _resolve_public
 
 
@@ -102,19 +102,38 @@ def _destination(path):
     path = store.external_path(path)
     name = path.name.lower()
     protected = {_INPUT + ".json", _INPUT + ".md", "p4firstdata_indices.sqlite3", "p4firstdata_news.sqlite3"}
-    _require(name not in protected and not name.endswith((".journal.json", ".lock", "-journal", "-wal", "-shm")),
+    dated_input = re.fullmatch(r"(?:daily-brief-\d{4}-\d{2}-\d{2}-v1\.(?:md|json|receipt\.json)"
+                               r"|daily_\d{4}-\d{2}-\d{2}_(?:indices|news)\.sqlite3)", name)
+    _require(name not in protected and not dated_input
+             and not name.endswith((".journal.json", ".lock", "-journal", "-wal", "-shm")),
              "protected_path")
     return path
 
 
-def _paths(overrides):
+def _validate_brief_date(brief_date):
+    if brief_date is not None:
+        _require(isinstance(brief_date, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", brief_date),
+                 "invalid_brief_date")
+        try:
+            date.fromisoformat(brief_date)
+        except ValueError:
+            raise Invalid("invalid_brief_date") from None
+
+
+def _paths(overrides, brief_date=None):
+    _validate_brief_date(brief_date)
     supplied = dict(overrides or {})
     directory = Path(supplied.pop("data_dir", _data_dir()))
     briefs = directory / "daily_briefs"
-    paths = dict(brief_json=briefs / (_INPUT + ".json"), brief_md=briefs / (_INPUT + ".md"),
-                 indices_db=directory / "p4firstdata_indices.sqlite3", news_db=directory / "p4firstdata_news.sqlite3",
-                 budget_db=directory / "gemini_brief_budget.sqlite3", out_md=briefs / (_OUTPUT + ".md"),
-                 out_json=briefs / (_OUTPUT + ".json"), out_eval=briefs / (_OUTPUT + ".eval.json"))
+    source = _INPUT if brief_date is None else f"daily-brief-{brief_date}-v1"
+    output = _OUTPUT if brief_date is None else f"daily-gemini-{brief_date}-v1"
+    db_prefix = "p4firstdata" if brief_date is None else f"daily_{brief_date}"
+    paths = dict(brief_json=briefs / (source + ".json"), brief_md=briefs / (source + ".md"),
+                 indices_db=directory / (db_prefix + "_indices.sqlite3"), news_db=directory / (db_prefix + "_news.sqlite3"),
+                 budget_db=directory / "gemini_brief_budget.sqlite3", out_md=briefs / (output + ".md"),
+                 out_json=briefs / (output + ".json"), out_eval=briefs / (output + ".eval.json"))
+    if brief_date is not None:
+        paths["receipt_json"] = briefs / (source + ".receipt.json")
     _require(supplied.keys() <= paths.keys(), "invalid_paths")
     paths.update(supplied)
     for key, path in paths.items():
@@ -142,9 +161,15 @@ def _evidence_errors(code):
     try:
         yield
     except (KeyError, TypeError, AttributeError, ValueError, DecimalException, sqlite3.Error) as error:
-        if isinstance(error, Invalid) and error.args == ("official_comparison_mismatch",):
+        if isinstance(error, Invalid) and error.args in (
+            ("official_comparison_mismatch",), ("official_capture_required",), ("turnover_store_mismatch",)
+        ):
             raise
         raise Invalid(code) from None
+
+
+def _index_evidence_id(symbol, sessions):
+    return f"index:{symbol}:{sessions[0]}:{sessions[1]}"
 
 
 def _benchmarks(part, bars):
@@ -163,6 +188,10 @@ def _benchmarks(part, bars):
         _require(verified["status"] == row.get("status") == "obtained"
                  and row.get("official_comparison") == verified["official_comparison"]
                  and all(row.get(k) == verified[k] for k in _MARKET_FIELDS), "index_store_mismatch")
+        if "evidence_id" in row:
+            evidence_id = _index_evidence_id(symbol, sessions)
+            _require(row["evidence_id"] == evidence_id, "invalid_evidence_id")
+            verified["evidence_id"] = evidence_id
         result.append(verified)
     return result
 
@@ -225,30 +254,152 @@ def _verified_macro(reader, rows, as_of):
 def _check_frozen_selection(markdown, receipt, items, benchmarks, macro, abandoned, sessions):
     # A second persisted item from the same source must not silently replace the
     # one actually adopted in the original, hash-bound report.
-    lines = set(markdown.decode("utf-8").splitlines())
     outcomes = receipt["core_news"] | receipt["final_retries"]
     counts = {s: r["fresh_items"] for s, r in outcomes.items() if r["status"] == "live_verified"}
     _require(Counter(r["source_id"] for r in items) == counts and
              set(abandoned) == {s for s, r in outcomes.items() if r["status"] == "permanently_abandoned"},
              "news_store_mismatch")
+    _require(len(macro) == outcomes["bls_macro"]["series_obtained"], "macro_store_mismatch")
+    _check_archive_rows(markdown, items, benchmarks, macro, sessions)
+
+
+def _check_archive_rows(markdown, items, benchmarks, macro, sessions):
+    lines = set(markdown.decode("utf-8").splitlines())
     for row in items:
         title = re.sub(r"([\\()*_!\[\]\x60])", r"\\\1", html.escape(row["title"], quote=False))
         url = html.escape(row["item_url"], quote=True)
         _require(f"- {row['published_at']} · {row['source_id']} · {title} · <{url}>" in lines,
                  "news_store_mismatch")
-    _require(len(macro) == outcomes["bls_macro"]["series_obtained"] and
-             all(f"- {r['series_id']} · {r['year']} {r['period_name']} · {r['value']}" in lines for r in macro),
+    _require(all(f"- {r['series_id']} · {r['year']} {r['period_name']} · {r['value']}" in lines for r in macro),
              "macro_store_mismatch")
     assessment = dict(market_status="PASS", benchmarks=benchmarks, sessions=sessions)
     index_section = market.render_369_daily_brief(assessment)["parts"][1]
     _require(("## " + index_section) in markdown.decode("utf-8"), "index_store_mismatch")
 
 
-def _load_context(files, expected_brief_sha256, *, require_official_digest=False):
-    receipt = _observation()
+def _dated_receipt(files, brief_date, require_official):
+    receipt = _decode(files["receipt_json"].read_bytes())
+    _require(isinstance(receipt, dict) and receipt.get("status") == "COMPLETED"
+             and receipt.get("brief_date", brief_date) == brief_date
+             and receipt.get("transport_mode") in ("official_https", "offline_test"),
+             "invalid_dated_receipt")
+    if require_official:
+        _require(receipt["transport_mode"] == "official_https", "official_capture_required")
+    fingerprint(receipt.get("local_brief_sha256"))
+    return receipt
+
+
+def _check_dated_selection(receipt, brief, items, benchmarks, macro):
+    sessions = brief["part2"]["sessions"]
+    metadata = dict(operation_id=f"daily-brief-{sessions[-1]}-v1", sessions=sessions,
+                    as_of=brief["as_of"], market_status="PASS", news_status="PASS")
+    _require(all(receipt.get(key, value) == value for key, value in metadata.items()), "dated_receipt_mismatch")
+    captured_indices = receipt["indices"]
+    _require(set(captured_indices) == set(market.REQUIRED_SYMBOLS), "index_store_mismatch")
+    if isinstance(captured_indices, dict):
+        for row in benchmarks:
+            captured = captured_indices[row["symbol"]]
+            _require(isinstance(captured, dict) and captured.get("status") == "obtained"
+                     and captured.get("obtained_cells") == 2
+                     and captured.get("official_comparison") == row["official_comparison"], "index_store_mismatch")
+    counts = Counter(r["source_id"] for r in items)
+    sources = receipt["news_sources"]
+    if isinstance(sources, dict):
+        for source, outcome in sources.items():
+            count = outcome.get("fresh_items") if isinstance(outcome, dict) else outcome
+            _require(type(count) is int and count == counts[source], "news_store_mismatch")
+            if count and isinstance(outcome, dict) and "status" in outcome:
+                expected_status = "live_verified" if receipt["transport_mode"] == "official_https" else "offline_verified"
+                _require(outcome["status"] == expected_status, "news_store_mismatch")
+        _require(counts.keys() <= sources.keys(), "news_store_mismatch")
+    else:
+        _require(isinstance(sources, list) and set(sources) == counts.keys(), "news_store_mismatch")
+    _require(type(receipt["bls_macro_count"]) is int and receipt["bls_macro_count"] == len(macro), "macro_store_mismatch")
+
+
+def _bind_dated_markdown(markdown, brief, receipt, items, benchmarks, macro):
+    part2, mode = brief["part2"], receipt["transport_mode"]
+    sessions, turnover = part2["sessions"], part2.get("turnover")
+    if markdown.startswith(("# 每日市场简报 · " + sessions[-1] + "\n").encode()):
+        # The earlier archive layout never displayed turnover.
+        _require(not _turnover_values(turnover) and "### 成交额" not in markdown.decode("utf-8").splitlines(),
+                 "dated_brief_mismatch")
+        _check_archive_rows(markdown, items, benchmarks, macro, sessions)
+        return
+
+    # Reuse the capture's pure renderer; never dispatch or initialize a capture.
+    from .trading_day_brief import _render_brief
+
+    amounts = dict.fromkeys(market.REQUIRED_SYMBOLS)
+    official = None
+    if turnover:
+        amounts.update(turnover["provider_amounts"])
+        official = turnover["official"]
+    render_turnover = dict(provider_amounts=amounts, official=official)
+    if official and "source_label" not in official:
+        render_turnover["official"] = dict(official, source_label="")
+    macro_rows = [dict(r, observation_month=f"{r['year']}-{r['period'][1:]}") for r in macro]
+    assessment = dict(market_status="PASS", benchmarks=benchmarks, optional_context=part2["optional_context"],
+                      flow_context=part2["flow"])
+    rendered, expected = _render_brief(sessions, brief["as_of"], assessment, items, macro_rows, render_turnover, mode)
+    if official and "source_label" not in official:
+        # Older minimal operator records have no source-label column.
+        suffix = f"{_md(official['unit'])} ·  · {_md(official['evidence_id'])}\n".encode()
+        expected = expected.replace(suffix, suffix.replace(" ·  · ".encode(), " · ".encode()), 1)
+    _require(expected == markdown and brief.get("transport_mode", mode) == mode
+             and brief["part1"]["permanently_abandoned"] == rendered["part1"]["permanently_abandoned"],
+             "dated_brief_mismatch")
+
+
+def _turnover_values(turnover):
+    if not turnover:
+        return []
+    values = [amount for amount in turnover["provider_amounts"].values() if amount is not None]
+    if turnover["official"] is not None:
+        values.append(turnover["official"]["value"])
+    return values
+
+
+def _check_turnover(turnover, latest):
+    _require(isinstance(turnover, dict) and {"provider_amounts", "official"} <= turnover.keys(), "invalid_turnover")
+    providers, official = turnover["provider_amounts"], turnover["official"]
+    _require(isinstance(providers, dict) and providers.keys() <= set(market.REQUIRED_SYMBOLS), "invalid_turnover")
+    if official is not None:
+        _require(isinstance(official, dict) and {"market_scope", "value", "unit", "evidence_id"} <= official.keys(),
+                 "invalid_turnover")
+        _require(official.get("session", latest) == latest, "invalid_turnover")
+        for key in ("market_scope", "unit"):
+            research.safe_text(official[key], key, 120)
+        _require(isinstance(official["evidence_id"], str)
+                 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", official["evidence_id"]), "invalid_evidence_id")
+    for amount in _turnover_values(turnover):
+        numeric = str(amount)
+        _require(type(amount) in (int, float, str) and len(numeric) <= 96
+                 and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]{1,2})?", numeric), "invalid_turnover")
+
+
+def _check_turnover_store(reader, turnover, latest, *, live):
+    amounts = turnover["provider_amounts"] if turnover else {}
+    table = reader.db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='daily_evidence'").fetchone()
+    if not table:
+        _require(not live or all(amount is None for amount in amounts.values()), "turnover_store_mismatch")
+        return
+    for symbol in market.REQUIRED_SYMBOLS:
+        saved = reader.db.execute("SELECT document FROM daily_evidence WHERE source=?", (symbol,)).fetchone()
+        document = _decode(saved[0]) if saved else {}
+        _require(isinstance(document, dict), "turnover_store_mismatch")
+        archived, adopted = document.get(latest), amounts.get(symbol)
+        if archived is None or adopted is None:
+            _require(archived is adopted, "turnover_store_mismatch")
+        else:
+            _require(Decimal(str(archived)) == Decimal(str(adopted)), "turnover_store_mismatch")
+
+
+def _load_context(files, expected_brief_sha256, *, require_official_digest=False, brief_date=None, live=False):
+    receipt = _observation() if brief_date is None else _dated_receipt(files, brief_date, live)
     expected = receipt["local_brief_sha256"] if expected_brief_sha256 is None else expected_brief_sha256
     fingerprint(expected)
-    if require_official_digest:
+    if require_official_digest or brief_date is not None:
         _require(expected == receipt["local_brief_sha256"], "brief_sha256_mismatch")
     markdown = files["brief_md"].read_bytes()
     _require(hashlib.sha256(markdown).hexdigest() == expected, "brief_sha256_mismatch")
@@ -260,21 +411,35 @@ def _load_context(files, expected_brief_sha256, *, require_official_digest=False
         _require(isinstance(sessions, list) and len(sessions) == 2 and sessions[0] < sessions[1]
                  and all(date.fromisoformat(s).isoformat() == s for s in sessions)
                  and date.fromisoformat(sessions[1]) <= cutoff.date(), "invalid_sessions")
+        if "turnover" in part2:
+            _check_turnover(part2["turnover"], sessions[-1])
         with _evidence_errors("index_store_mismatch"), _reader(market.IndexBarStore, files["indices_db"]) as reader:
+            if live and brief_date is not None:
+                _require_official_store(reader.db)
             bars = reader.load_window(tuple(sessions), run_mode="live_observation", as_of=as_of)
             benchmarks = _benchmarks(part2, bars)
+            if brief_date is not None:
+                _check_turnover_store(reader, part2.get("turnover"), sessions[-1], live=live)
         with _reader(news.MultiSourceNewsStore, files["news_db"]) as reader:
+            if live and brief_date is not None:
+                _require_official_store(reader.db)
             with _evidence_errors("news_store_mismatch"):
                 items = _verified_news(reader, part1["news"], as_of)
             with _evidence_errors("macro_store_mismatch"):
                 macro = _verified_macro(reader, part2["bls_macro"], as_of)
         abandoned = part1["permanently_abandoned"]
         _require(isinstance(abandoned, dict) and abandoned.keys() <= {"sec_edgar"}, "news_store_mismatch")
-        if "sec_edgar" in abandoned:
+        if brief_date is not None:
+            _require(brief.get("brief_date", brief_date) == sessions[-1] == brief_date, "brief_date_mismatch")
+            _check_dated_selection(receipt, brief, items, benchmarks, macro)
+            _require(all(r["source_id"] not in abandoned for r in items), "news_store_mismatch")
+        elif "sec_edgar" in abandoned:
             _require(receipt["final_retries"]["sec_edgar"]["failure_code"] == "http_status_403"
                      and all(r["source_id"] != "sec_edgar" for r in items), "news_store_mismatch")
-        if expected == receipt["local_brief_sha256"]:
+        if brief_date is None and expected == receipt["local_brief_sha256"]:
             _check_frozen_selection(markdown, receipt, items, benchmarks, macro, abandoned, sessions)
+        if brief_date is not None:
+            _bind_dated_markdown(markdown, brief, receipt, items, benchmarks, macro)
         _require(part2["flow"]["value"] is None, "invalid_flow")
     except Invalid:
         raise
@@ -282,21 +447,28 @@ def _load_context(files, expected_brief_sha256, *, require_official_digest=False
         raise Invalid("invalid_local_evidence") from None
     provenance_keys = ("symbol", "session_id", "provider_code", "source_id", "calendar_id", "adjustment",
                        "retrieved_at", "as_of", "run_mode", "payload_sha256", "official_comparison")
-    return dict(as_of=as_of, sessions=sessions, benchmarks=benchmarks, news=items, macro=macro,
+    context = dict(as_of=as_of, sessions=sessions, benchmarks=benchmarks, news=items, macro=macro,
                 index_provenance=[{k: getattr(b, k) for k in provenance_keys} for b in bars],
-                abandoned_sources=[dict(source_id=s, failure_summary="HTTP 403") for s in abandoned],
+                abandoned_sources=[dict(source_id=s, failure_summary="HTTP 403" if brief_date is None else "已终止采集")
+                                   for s in abandoned],
                 flow=part2["flow"], optional_context=part2["optional_context"], local_brief_sha256=expected)
+    if brief_date is not None:
+        context["brief_date"] = brief_date
+    if "turnover" in part2:
+        context["turnover"] = part2["turnover"]
+    return context
 
 
-def load_verified_brief_context(paths=None, expected_brief_sha256=None):
-    return _load_context(_paths(paths), expected_brief_sha256, require_official_digest=paths is None)
+def load_verified_brief_context(paths=None, expected_brief_sha256=None, brief_date: str | None = None):
+    return _load_context(_paths(paths, brief_date), expected_brief_sha256, require_official_digest=paths is None,
+                         brief_date=brief_date)
 
 
 def _prompt(payload):
     return _INSTRUCTION + "\n\n" + _json(payload)
 
 
-def _assert_no_restricted_values(prompt_text, benchmarks, api_key):
+def _assert_no_restricted_values(prompt_text, benchmarks, api_key, *, turnover=None):
     _guard_key(prompt_text, api_key)
     normalized = unicodedata.normalize("NFKC", prompt_text).replace("−", "-")
     _require(not any(k in normalized for k in (*_MARKET_FIELDS, *_BOILERPLATE)), "restricted_content")
@@ -310,6 +482,7 @@ def _assert_no_restricted_values(prompt_text, benchmarks, api_key):
                           r"|\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?",
                           " ", normalized)
     raw = {str(row[k]).lstrip("+-") for row in benchmarks for k in _MARKET_FIELDS}
+    raw.update(str(amount) for amount in _turnover_values(turnover))
     restricted = {Decimal(token) for token in raw}
     for token in raw | {format(value.normalize(), "f") for value in restricted}:
         _require(not re.search(rf"(?<!\d){re.escape(token)}(?!\d)", numeric_text), "restricted_content")
@@ -326,6 +499,8 @@ def build_outbound_payload(context):
                    macro=[{k: row[k] for k in macro_keys} for row in context["macro"]],
                    abandoned_sources=[{k: row[k] for k in ("source_id", "failure_summary")}
                                       for row in context["abandoned_sources"]], declared_gaps=list(_GAPS))
+    if _turnover_values(context.get("turnover")):
+        payload["declared_gaps"][1] = "模型输入未提供成交额，本期缺行业及成分股贡献与资金流（资金流为 null）。"
     groups = [[r for r in context["news"] if r["category"] == category] for category in news.CATEGORY_ORDER]
     # Newest first in each category. Keep the full verified selection in the local brief.
     for index in range(max(map(len, groups))):
@@ -339,7 +514,7 @@ def build_outbound_payload(context):
             break
     prompt = _prompt(payload)
     _require(len(prompt.encode()) <= MAX_PROMPT_BYTES, "prompt_too_large")
-    _assert_no_restricted_values(prompt, context["benchmarks"], None)
+    _assert_no_restricted_values(prompt, context["benchmarks"], None, turnover=context.get("turnover"))
     return payload
 
 
@@ -366,17 +541,39 @@ def _parts12(context):
             url = html.escape(r["item_url"], quote=True).replace("<", "%3C").replace(">", "%3E")
             lines.append(f"- {_md(r['title'])} · {r['source_id']} · {r['published_at']} · "
                          f"<{url}> [{r['evidence_id']}]")
-    if context["abandoned_sources"]:
-        lines.extend(("", "sec_edgar 已终止采集（HTTP 403）。"))
+    for row in context["abandoned_sources"]:
+        details = "（HTTP 403）" if row["failure_summary"] == "HTTP 403" else ""
+        lines.extend(("", f"{row['source_id']} 已终止采集{details}。"))
     lines.extend(("", "## 二、A 股指数表现与美国宏观锚点", "",
                   f"| 指数 | {previous} 收盘 | {latest} 收盘 | 涨跌点数 | 涨跌幅 |", "|---|---:|---:|---:|---:|"))
     for r in context["benchmarks"]:
         symbol = r["symbol"]
-        lines.append(f"| {INDEX_CHINESE_NAMES[symbol]}（{symbol}） | {r['previous_close']} | {r['latest_close']} | "
+        ref = f" [{r['evidence_id']}]" if r.get("evidence_id") else ""
+        lines.append(f"| {INDEX_CHINESE_NAMES[symbol]}（{symbol}）{ref} | {r['previous_close']} | {r['latest_close']} | "
                      f"{r['change_points']} | {r['change_pct']}% |")
-    lines.extend(("", f"说明：{_month_day(latest)}三项收盘点位已人工核对与交易所公布值一致"
-                  f"（{_month_day(previous)}为历史抓取记录）；本期缺成交额、行业及成分股贡献与资金流"
-                  "（资金流为 null，未接入，绝不填 0）。", "", "### 美国劳工统计局（BLS）月度数据"))
+    if all(row["official_comparison"] == "MATCHED" for row in context["benchmarks"]):
+        verification = f"{_month_day(latest)}三项收盘点位已与交易所公布值核对一致"
+    elif context.get("brief_date") is None and latest == "2026-12-04":
+        verification = (f"{_month_day(latest)}三项收盘点位已人工核对与交易所公布值一致"
+                        f"（{_month_day(previous)}为历史抓取记录）")
+    else:
+        verification = f"{_month_day(latest)}三项收盘点位为归档抓取记录（尚未与交易所公布值人工复核）"
+    turnover = context.get("turnover")
+    gap = "本期缺成交额、行业及成分股贡献与资金流"
+    if _turnover_values(turnover):
+        gap = "本期缺行业及成分股贡献与资金流"
+        lines.extend(("", "### 成交额"))
+        for symbol in market.REQUIRED_SYMBOLS:
+            amount = turnover["provider_amounts"].get(symbol)
+            if amount is not None:
+                lines.append(f"- {INDEX_CHINESE_NAMES[symbol]}（{symbol}）供应商成交额：{amount}（单位未核验）。")
+        official = turnover["official"]
+        if official is not None:
+            source = _md(official.get("source_label") or "未提供")
+            lines.append(f"- 已附官方成交额：{_md(official['market_scope'])} "
+                         f"{official['value']} {_md(official['unit'])} · 来源：{source} [{official['evidence_id']}]")
+    lines.extend(("", f"说明：{verification}；{gap}（资金流为 null，未接入，绝不填 0）。",
+                  "", "### 美国劳工统计局（BLS）月度数据"))
     for r in context["macro"]:
         lines.append(f"- {r['label_zh']}〔{r['series_id']}〕：{r['year']} {r['period_name']} = {r['value']} "
                      f"[{r['evidence_id']}]")
@@ -385,9 +582,9 @@ def _parts12(context):
     return markdown
 
 
-def render_private_parts12_preview(*, paths=None, expected_brief_sha256=None) -> str:
+def render_private_parts12_preview(*, paths=None, expected_brief_sha256=None, brief_date: str | None = None) -> str:
     """Return private local Markdown containing 369 closes and returns. Keep it out of public receipts."""
-    return _parts12(load_verified_brief_context(paths, expected_brief_sha256))
+    return _parts12(load_verified_brief_context(paths, expected_brief_sha256, brief_date))
 
 
 def _list(value, low, high):
@@ -401,7 +598,7 @@ def _validate_refs(refs, allowed, limit):
              and len(set(refs)) == len(refs), "invalid_evidence_id")
 
 
-def validate_part3_output(payload, allowed_evidence_ids, *, benchmarks=(), api_key=None):
+def validate_part3_output(payload, allowed_evidence_ids, *, benchmarks=(), api_key=None, turnover=None):
     exact(payload, {"analysis_items", "evidence_bounds", "watchlist"})
     allowed = set(allowed_evidence_ids)
     seen = set()
@@ -422,7 +619,7 @@ def validate_part3_output(payload, allowed_evidence_ids, *, benchmarks=(), api_k
             research.safe_text(watch[field], field)
         _validate_refs(watch["evidence_ids"], allowed, 4)
     _guard_key(payload, api_key)
-    _assert_no_restricted_values(_json(payload), benchmarks, api_key)
+    _assert_no_restricted_values(_json(payload), benchmarks, api_key, turnover=turnover)
     return payload
 
 
@@ -612,21 +809,22 @@ def _request(model, prompt):
 
 def _prepare(context, model, *, task_key=None, api_key=None):
     benchmarks = context["benchmarks"]
-    _assert_no_restricted_values(model, benchmarks, api_key)
+    turnover = context.get("turnover")
+    _assert_no_restricted_values(model, benchmarks, api_key, turnover=turnover)
     if task_key is not None:
         _require(isinstance(task_key, str), "invalid_task_key")
-        _assert_no_restricted_values(task_key, benchmarks, api_key)
+        _assert_no_restricted_values(task_key, benchmarks, api_key, turnover=turnover)
     payload = build_outbound_payload(context)
     ids = {r["evidence_id"] for r in payload["news"] + payload["macro"]}
     _require(ids, "missing_model_evidence")
     summary = dict(model=model, outbound_summary=dict(news_count=len(payload["news"]), macro_count=len(payload["macro"]),
                                                       prompt_bytes=len(_prompt(payload).encode())),
-                   evidence_count=len(ids), declared_gaps=list(_GAPS), model_requests_used=0)
+                   evidence_count=len(ids), declared_gaps=payload["declared_gaps"], model_requests_used=0)
     return payload, ids, summary
 
 
-def preview_gemini_brief(*, paths=None, expected_brief_sha256=None, model=None):
-    context = load_verified_brief_context(paths, expected_brief_sha256)
+def preview_gemini_brief(*, paths=None, expected_brief_sha256=None, model=None, brief_date: str | None = None):
+    context = load_verified_brief_context(paths, expected_brief_sha256, brief_date)
     payload, _, summary = _prepare(context, _model_name(model))
     return dict(summary, status="PREVIEW_READY", outbound_payload=payload)
 
@@ -653,6 +851,10 @@ def _documents(context, part3, model, mode):
     inputs = dict(as_of=context["as_of"], model=model, transport_mode=mode,
                   local_brief_sha256=context["local_brief_sha256"])
     part2 = {k: context[k] for k in ("sessions", "benchmarks", "index_provenance", "flow", "optional_context")}
+    if "brief_date" in context:
+        inputs["brief_date"] = context["brief_date"]
+    if "turnover" in context:
+        part2["turnover"] = context["turnover"]
     structured = dict(inputs, part1=dict(news=context["news"], permanently_abandoned=context["abandoned_sources"]),
                       part2=part2 | {"bls_macro": context["macro"]}, part3=part3)
     evaluation = dict(inputs, claims=[dict(claim, human_verdict="PENDING", verdict_note="")
@@ -663,14 +865,18 @@ def _documents(context, part3, model, mode):
     return dict(out_md=markdown, out_eval=_json(evaluation) + "\n", out_json=_json(structured) + "\n")
 
 
+def _require_official_store(db):
+    try:
+        row = db.execute("SELECT mode FROM daily_store_mode WHERE id=1").fetchone()
+    except sqlite3.Error:
+        row = None
+    _require(row == ("official_https",), "official_capture_required")
+
+
 def _official_stores(files):
     for key in ("indices_db", "news_db"):
         with closing(sqlite3.connect(files[key].as_uri() + "?mode=ro", uri=True)) as db:
-            try:
-                row = db.execute("SELECT mode FROM daily_store_mode WHERE id=1").fetchone()
-            except sqlite3.Error:
-                row = None
-            _require(row == ("official_https",), "official_capture_required")
+            _require_official_store(db)
 
 
 def _dispatch(request, transport, key):
@@ -710,7 +916,8 @@ def _response_part3(envelope):
 
 
 def run_gemini_brief(*, allow_network=False, model=None, task_key=None, transport=None, paths=None,
-                     expected_brief_sha256=None, clock=None, max_calls_per_day=DEFAULT_MAX_CALLS_PER_DAY):
+                     expected_brief_sha256=None, clock=None, max_calls_per_day=DEFAULT_MAX_CALLS_PER_DAY,
+                     brief_date: str | None = None):
     live = transport is None
     if live:
         _require(expected_brief_sha256 is None, "custom_brief_digest_forbidden_for_live_transport")
@@ -721,22 +928,24 @@ def run_gemini_brief(*, allow_network=False, model=None, task_key=None, transpor
     else:
         _require(callable(transport) and transport is not _gemini_https_transport, "direct_live_transport_forbidden")
     model = _model_name(model)
-    task_key = f"{_OUTPUT}:{model}" if task_key is None else task_key
-    files = _paths(paths)
-    context = _load_context(files, expected_brief_sha256)
+    files = _paths(paths, brief_date)
+    if task_key is None:
+        task_key = f"{_OUTPUT}:{model}" if brief_date is None else f"daily-gemini-{brief_date}-v1:{model}"
+    context = _load_context(files, expected_brief_sha256, brief_date=brief_date, live=live)
     key = os.environ.get(KEY_ENV_VAR, "") if live else None
     payload, ids, summary = _prepare(context, model, task_key=task_key, api_key=key)
     if live:
         if not key.strip():
             return dict(summary, status="BLOCKED_MISSING_KEY", outbound_payload=payload)
         _require(all(32 < ord(c) < 127 for c in key), "invalid_api_key")
-        _official_stores(files)
+        if brief_date is None:
+            _official_stores(files)
     else:
         private_root = _data_dir().resolve()
         _require(all(private_root not in files[k].parents for k in ("budget_db", "out_md", "out_json", "out_eval")),
                  "offline_output_in_live_directory")
     prompt = _prompt(payload)
-    _assert_no_restricted_values(prompt, context["benchmarks"], key)
+    _assert_no_restricted_values(prompt, context["benchmarks"], key, turnover=context.get("turnover"))
     _guard_key([context, task_key, model, *files.values()], key)
     request = _request(model, prompt)
     _guard_key([request["path"], request["body"]], key)
@@ -748,7 +957,8 @@ def run_gemini_brief(*, allow_network=False, model=None, task_key=None, transpor
         envelope = _dispatch(request, transport, key)
         usage = envelope.get("usageMetadata")
         _require(_usage_counts(usage) is not None, "unknown_model_usage")
-        part3 = validate_part3_output(_response_part3(envelope), ids, benchmarks=context["benchmarks"], api_key=key)
+        part3 = validate_part3_output(_response_part3(envelope), ids, benchmarks=context["benchmarks"], api_key=key,
+                                      turnover=context.get("turnover"))
     except Exception as exc:
         reason = str(exc) if isinstance(exc, Invalid) else "gemini_transport_failed"
         # Only these pre-send failures and definite rejections rule out billable generation.
@@ -768,6 +978,254 @@ def run_gemini_brief(*, allow_network=False, model=None, task_key=None, transpor
                 claim_count=len(part3["analysis_items"]), human_verdict="PENDING")
 
 
+CORRECTION_KINDS = ("controlled_drill", "real_market_correction")
+_VERSION_TABLE = """CREATE TABLE brief_versions (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, report_id TEXT UNIQUE NOT NULL, supersedes TEXT UNIQUE,
+    report_date TEXT NOT NULL, as_of TEXT NOT NULL, run_mode TEXT NOT NULL, record_type TEXT NOT NULL,
+    correction_kind TEXT, reason TEXT, brief_path TEXT NOT NULL, record_json TEXT NOT NULL,
+    created_at TEXT NOT NULL)"""
+_VERSION_SCHEMA = {"brief_versions": _VERSION_TABLE}
+for _op in ("UPDATE", "DELETE"):
+    _trigger = "brief_versions_no_" + _op.lower()
+    _VERSION_SCHEMA[_trigger] = (f"CREATE TRIGGER {_trigger} BEFORE {_op} ON brief_versions"
+                                 " BEGIN SELECT RAISE(ABORT, 'append_only'); END")
+# SQLite REPLACE may remove a conflicting row without firing its DELETE trigger.
+_VERSION_SCHEMA["brief_versions_no_replace"] = """CREATE TRIGGER brief_versions_no_replace
+    BEFORE INSERT ON brief_versions WHEN EXISTS (
+        SELECT 1 FROM brief_versions WHERE seq=NEW.seq OR report_id=NEW.report_id OR supersedes=NEW.supersedes
+    ) BEGIN SELECT RAISE(ABORT, 'append_only'); END"""
+
+
+def _has_version_schema(db):
+    schema = dict(db.execute("SELECT name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'"))
+    _require(not schema or schema == _VERSION_SCHEMA, "invalid_correction_store")
+    return bool(schema)
+
+
+class PrivateCorrectionLedger:
+    """Serialize leaf selection, exclusive file publication and append in one writer transaction."""
+
+    def __init__(self, ledger_path=None, *, clock=None):
+        self.path = _destination(ledger_path if ledger_path is not None
+                                 else _data_dir() / "gemini_brief_corrections.sqlite3")
+        self.clock = clock or utc_now
+
+    @contextmanager
+    def transaction(self, run_mode):
+        if run_mode == "offline_test":
+            _require(not self.path.is_relative_to(_data_dir().resolve()), "offline_correction_in_live_directory")
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not self.path.exists():
+            self.path.touch(mode=0o600, exist_ok=True)
+        with closing(sqlite3.connect(store.external_path(self.path))) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN IMMEDIATE")
+            if not _has_version_schema(db):
+                for statement in _VERSION_SCHEMA.values():
+                    db.execute(statement)
+            yield db
+
+    def append(self, db, record, path):
+        db.execute("""INSERT INTO brief_versions
+            (report_id, supersedes, report_date, as_of, run_mode, record_type, correction_kind, reason,
+             brief_path, record_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (record["report_id"], record["supersedes"], record["report_date"], record["as_of"],
+                    record["run_mode"], record["record_type"], record["correction_kind"], record.get("reason"),
+                    str(path), _json(record), stamp(self.clock())))
+
+
+def _version_counts(db=None):
+    by_mode = {mode: dict.fromkeys(("original", *CORRECTION_KINDS), 0)
+               for mode in ("official_https", "offline_test")}
+    if db is not None:
+        for mode, kind, count in db.execute("""SELECT run_mode, COALESCE(correction_kind, 'original'), COUNT(*)
+                                               FROM brief_versions GROUP BY run_mode, correction_kind"""):
+            _require(mode in by_mode and kind in by_mode[mode], "invalid_correction_store")
+            by_mode[mode][kind] = count
+    return dict(by_mode["official_https"], by_run_mode=by_mode)
+
+
+def correction_counts(ledger_path=None) -> dict:
+    path = PrivateCorrectionLedger(ledger_path).path
+    if not path.exists():
+        return _version_counts()
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        return _version_counts(db if _has_version_schema(db) else None)
+
+
+def _brief_pair(path):
+    path = store.external_path(path)
+    _require(path.suffix == ".json", "invalid_brief_path")
+    document = _decode(path.read_bytes())
+    _require(isinstance(document, dict), "invalid_private_brief")
+    return path, document, store.external_path(path.with_suffix(".md")).read_bytes()
+
+
+def _root_record(document, markdown, identity):
+    with _evidence_errors("invalid_root_brief"):
+        part1, part2 = document["part1"], document["part2"]
+        as_of, mode = document["as_of"], document["transport_mode"]
+        sessions = part2["sessions"]
+        _require(isinstance(sessions, list) and len(sessions) == 2 and sessions[0] < sessions[1]
+                 and all(date.fromisoformat(day).isoformat() == day for day in sessions), "invalid_sessions")
+        report_date = sessions[-1]
+        _require(date.fromisoformat(report_date) <= instant(as_of).date(), "invalid_report_date")
+        _require(mode in ("official_https", "offline_test"), "invalid_run_mode")
+        _require(isinstance(document["model"], str), "invalid_model")
+        _model_name(document["model"])
+        fingerprint(document["local_brief_sha256"])
+        items, macro = part1["news"], part2["bls_macro"]
+        context = dict(part2, news=items, macro=macro, abandoned_sources=part1["permanently_abandoned"],
+                       as_of=as_of, local_brief_sha256=document["local_brief_sha256"])
+        if "brief_date" in document:
+            _require(document["brief_date"] == report_date, "brief_date_mismatch")
+            context["brief_date"] = document["brief_date"]
+        turnover = part2.get("turnover")
+        if turnover is not None:
+            _check_turnover(turnover, report_date)
+        # PR #26 roots have no embedded report_id. Bind their two representations
+        # before trusting any citation and pin all remaining metadata in the ledger.
+        generated = _documents(context, document["part3"], document["model"], mode)
+        rendered = generated["out_md"]
+        if (rendered.encode() != markdown and "brief_date" not in document and report_date == "2026-12-04"
+                and all(r["official_comparison"] == "MATCHED" for r in part2["benchmarks"])):
+            # Before dated briefs, PR #26 always rendered this historical manual check.
+            historical = (f"{_month_day(report_date)}三项收盘点位已人工核对与交易所公布值一致"
+                          f"（{_month_day(part2['sessions'][0])}为历史抓取记录）")
+            rendered = rendered.replace(f"{_month_day(report_date)}三项收盘点位已与交易所公布值核对一致", historical, 1)
+        _require(rendered.encode() == markdown and
+                 _decode(generated["out_json"]) == {k: v for k, v in document.items() if k != "report_id"} and
+                 document.get("report_id", identity) == identity, "invalid_root_brief")
+        for row in items:
+            evidence_key = f"{row['source_id']}|{row['published_at']}|{row['item_url']}".encode()
+            _require(row["source_id"] in news.SOURCE_REGISTRY and
+                     row["category"] == news.SOURCE_REGISTRY[row["source_id"]]["category"] and
+                     row["evidence_id"] == "news:" + digest(evidence_key)[:12], "invalid_evidence_id")
+        for row in macro:
+            _require(row["series_id"] in BLS_CHINESE_LABELS and
+                     row["evidence_id"] == f"macro:{row['series_id']}:{row['year']}-{row['period']}",
+                     "invalid_evidence_id")
+        ids = {r["evidence_id"] for r in [*items, *macro]}
+        validate_part3_output(document["part3"], ids, benchmarks=part2["benchmarks"], turnover=turnover)
+        if turnover and turnover["official"]:
+            ids.add(turnover["official"]["evidence_id"])
+        for ref in ids:
+            _require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", ref), "invalid_evidence_id")
+            _assert_no_restricted_values(ref, part2["benchmarks"], None, turnover=turnover)
+        # Dated captures attach canonical index references to the private table.
+        # Price levels stay local, including when a correction cites that table.
+        for row in part2["benchmarks"]:
+            if "evidence_id" in row:
+                symbol = row["symbol"]
+                _require(symbol in market.REQUIRED_SYMBOLS
+                         and row["evidence_id"] == _index_evidence_id(symbol, sessions), "invalid_evidence_id")
+                ids.add(row["evidence_id"])
+        return dict(report_id=identity, supersedes=None, report_date=report_date, as_of=as_of, run_mode=mode,
+                    record_type="original", correction_kind=None, evidence_ids=sorted(ids),
+                    structured_sha256=digest(document))
+
+
+def _registered_root(ledger, db, path, document, markdown):
+    identity = digest(markdown)
+    row = db.execute("SELECT * FROM brief_versions WHERE report_id=?", (identity,)).fetchone()
+    if row:
+        stored = _decode(row["record_json"])
+        _require(row["record_type"] == "original" and row["brief_path"] == str(path)
+                 and stored.get("structured_sha256") == digest(document)
+                 and stored == _root_record(document, markdown, identity), "conflicting_root_brief")
+        return stored
+    _require(not db.execute("SELECT 1 FROM brief_versions WHERE brief_path=?", (str(path),)).fetchone(),
+             "conflicting_root_brief")
+    record = _root_record(document, markdown, identity)
+    ledger.append(db, record, path)
+    return record
+
+
+def register_brief(out_json_path, *, ledger_path=None, clock=None) -> dict:
+    pair = _brief_pair(out_json_path)
+    ledger = PrivateCorrectionLedger(ledger_path, clock=clock)
+    with ledger.transaction(pair[1].get("transport_mode")) as db:
+        return _registered_root(ledger, db, *pair)
+
+
+def _correction_target(ledger, db, path, document, markdown):
+    if "supersedes" not in document and document.get("record_type") != "correction":
+        root = _registered_root(ledger, db, path, document, markdown)
+        return root, root, document["part2"]
+    identity = digest(markdown)
+    _require(document.get("report_id") == identity, "correction_report_id_mismatch")
+    row = db.execute("SELECT * FROM brief_versions WHERE report_id=?", (identity,)).fetchone()
+    _require(row is not None and row["record_type"] == "correction", "dangling_correction_target")
+    _require(row["brief_path"] == str(path) and _decode(row["record_json"]) == document,
+             "correction_target_mismatch")
+    source = db.execute("SELECT brief_path FROM brief_versions WHERE report_id=? AND record_type='original'",
+                        (document["root_report_id"],)).fetchone()
+    _require(source is not None, "dangling_correction_target")
+    root_path, root_doc, root_md = _brief_pair(source["brief_path"])
+    _require(digest(root_md) == document["root_report_id"], "conflicting_root_brief")
+    root = _registered_root(ledger, db, root_path, root_doc, root_md)
+    _require(all(document[k] == root[k] for k in ("report_date", "as_of", "run_mode")),
+             "correction_target_mismatch")
+    return document, root, root_doc["part2"]
+
+
+def create_linked_correction(*, target_json, correction_kind, reason, summary, evidence_ids,
+                             ledger_path=None, clock=None) -> dict:
+    _require(correction_kind in CORRECTION_KINDS, "invalid_correction_kind")
+    research.safe_text(reason, "reason")
+    research.safe_text(summary, "summary")
+    path, document, markdown = _brief_pair(target_json)
+    ledger = PrivateCorrectionLedger(ledger_path, clock=clock)
+    mode = document.get("run_mode") if document.get("record_type") == "correction" else document.get("transport_mode")
+    if mode == "offline_test":
+        _require(not any(p.resolve().is_relative_to(_data_dir().resolve()) for p in (path, *path.parent.glob(f"{path.stem}.correction-*.md"), *path.parent.glob(f"{path.stem}.correction-*.json"))), "offline_correction_in_live_directory")
+    with ledger.transaction(mode) as db:
+        with ExitStack() as rollback:
+            target, root, part2 = _correction_target(ledger, db, path, document, markdown)
+            previous = target["report_id"]
+            _require(not db.execute("SELECT 1 FROM brief_versions WHERE supersedes=?", (previous,)).fetchone(),
+                     "correction_target_not_leaf")
+            _require(isinstance(evidence_ids, list) and 1 <= len(evidence_ids) <= 8, "invalid_evidence_id")
+            _validate_refs(evidence_ids, set(root["evidence_ids"]), 8)
+            for field in (reason, summary):
+                _assert_no_restricted_values(field, part2["benchmarks"], None, turnover=part2.get("turnover"))
+            if target["run_mode"] == "offline_test":
+                label = "[离线测试纠错样本 · 受控演练]" if correction_kind == "controlled_drill" else "[离线测试纠错样本 · 模拟市场更正]"
+            else:
+                label = "[受控纠错演练 · 非真实市场更正]" if correction_kind == "controlled_drill" else "[真实市场更正]"
+            citations = " ".join(f"[{ref}]" for ref in evidence_ids)
+            content = (f"# {label}\n\nsupersedes: {previous}\n\n原简报日期：{target['report_date']}\n\n"
+                       f"as_of: {target['as_of']}\n\n运行方式：{target['run_mode']}\n\n原因：{_md(reason)}\n\n"
+                       f"更正摘要：{_md(summary)}\n\n证据：{citations}\n")
+            record = dict(report_id=digest(content.encode()), supersedes=previous, report_date=target["report_date"],
+                          as_of=target["as_of"], run_mode=target["run_mode"], record_type="correction",
+                          correction_kind=correction_kind, evidence_ids=list(evidence_ids))
+            private = dict(record, root_report_id=root["report_id"], reason=reason, summary=summary)
+            seq = db.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM brief_versions").fetchone()[0]
+            base = f"{path.stem}.correction-{seq}"
+            outputs = {suffix: path.with_name(f"{base}.{suffix}") for suffix in ("md", "json")}
+            ledger.append(db, private, outputs["json"])
+            docs = {"md": content, "json": _json(private) + "\n"}
+            # An interrupted writer can leave exact private files without a committed row.
+            # Only reuse matching bytes on retry. Never replace any existing file.
+            pending = {}
+            for key, value in docs.items():
+                destination = _destination(outputs[key])
+                if destination.exists():
+                    _require(destination.read_bytes() == value.encode(), "correction_file_conflict")
+                else:
+                    pending[key] = value
+            _publish(outputs, pending)
+            for key in pending:
+                rollback.callback(outputs[key].unlink, missing_ok=True)
+            counts = _version_counts(db)
+            # Keep the writer lock through cleanup if SQLite refuses the commit.
+            db.commit()
+            rollback.pop_all()
+    return dict(record, counts={k: counts[k] for k in CORRECTION_KINDS})
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         raise Invalid("invalid_command")
@@ -777,18 +1235,35 @@ def main(argv=None):
     parser = _Parser(prog="gemini_brief")
     commands = parser.add_subparsers(dest="command", required=True)
     preview = commands.add_parser("preview")
+    preview.add_argument("--brief-date", metavar="YYYY-MM-DD")
     preview.add_argument("--json", action="store_true")
     run = commands.add_parser("run")
+    run.add_argument("--brief-date", metavar="YYYY-MM-DD")
     run.add_argument("--json", action="store_true")
     run.add_argument("--allow-network", action="store_true")
     run.add_argument("--model")
     run.add_argument("--task-key")
+    correct = commands.add_parser("correct")
+    correct.add_argument("--target-json", required=True)
+    correct.add_argument("--kind", choices=CORRECTION_KINDS, required=True)
+    correct.add_argument("--reason", required=True)
+    correct.add_argument("--summary", required=True)
+    correct.add_argument("--evidence-id", action="append", required=True)
+    correct.add_argument("--ledger")
+    correct.add_argument("--json", action="store_true")
     try:
         args = parser.parse_args(argv)
+        if args.command == "correct":
+            result = create_linked_correction(target_json=args.target_json, correction_kind=args.kind,
+                                              reason=args.reason, summary=args.summary, evidence_ids=args.evidence_id,
+                                              ledger_path=args.ledger)
+            print(json.dumps(result, ensure_ascii=True) if args.json else result["report_id"])
+            return 0
         if args.command == "preview":
-            result = preview_gemini_brief()
+            result = preview_gemini_brief(brief_date=args.brief_date)
         else:
-            result = run_gemini_brief(allow_network=args.allow_network, model=args.model, task_key=args.task_key)
+            result = run_gemini_brief(allow_network=args.allow_network, model=args.model, task_key=args.task_key,
+                                      brief_date=args.brief_date)
         print(json.dumps(result, ensure_ascii=True) if args.json else result["status"])
         return 0 if result["status"] in ("PREVIEW_READY", "BRIEF_READY") else 2
     except (Invalid, OSError, sqlite3.Error, ValueError, RecursionError):

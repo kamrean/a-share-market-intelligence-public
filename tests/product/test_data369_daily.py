@@ -1,6 +1,7 @@
 """Authored payloads only; no provider communication, credentials or data."""
 
 from dataclasses import asdict
+from decimal import Decimal
 import json
 import unittest
 from unittest.mock import patch
@@ -143,3 +144,97 @@ class DailyArchiveTests(unittest.TestCase):
                 result = self.inspect(body)
                 self.assertEqual(result.status, status)
                 self.assertNotIn("INJECTED_IGNORED", repr(result))
+
+
+class TurnoverArchiveTests(unittest.TestCase):
+    def parse(self, body):
+        return provider.parse_archive_window_with_turnover(body, SYMBOL, SESSIONS, AS_OF)
+
+    def test_amount_field_is_opt_in(self):
+        expected = (provider.ENDPOINT + "?code=sh000001&start_date=2026-06-11"
+                    "&end_date=2026-06-12&limit=4&fields=date%2Cclose")
+        self.assertEqual(provider.request_url(SYMBOL, SESSIONS, AS_OF), expected)
+        self.assertEqual(provider.request_url(SYMBOL, SESSIONS, AS_OF, include_turnover=False),
+                         expected)
+        self.assertEqual(provider.request_url(SYMBOL, SESSIONS, AS_OF, include_turnover=True),
+                         expected + "%2Camount")
+
+    def test_turnover_flag_must_be_a_keyword_boolean(self):
+        for flag in (None, 0, 1, "true", []):
+            with self.subTest(flag=flag), self.assertRaisesRegex(Invalid, "^invalid_turnover_flag$"):
+                provider.request_url(SYMBOL, SESSIONS, AS_OF, include_turnover=flag)
+        with self.assertRaises(TypeError):
+            provider.request_url(SYMBOL, SESSIONS, AS_OF, True)
+
+    def test_integer_and_fractional_amounts_return_exact_decimals(self):
+        body = payload([dict(EARLY, amount=9007199254740993), dict(LATEST, amount="FRACTION")])
+        body = body.replace(b'"FRACTION"', b'12.000000000000000001')
+        diagnostic, closes, turnovers = self.parse(body)
+        self.assertEqual(diagnostic, provider.ArchiveDiagnostic("complete_window", accepted_sessions=2))
+        self.assertEqual(closes, {SESSIONS[0]: Decimal("11"), SESSIONS[1]: Decimal("12")})
+        self.assertEqual(turnovers, {SESSIONS[0]: Decimal("9007199254740993"),
+                                     SESSIONS[1]: Decimal("12.000000000000000001")})
+        for value in (*closes.values(), *turnovers.values()):
+            self.assertIs(type(value), Decimal)
+
+    def test_zero_and_upper_bound_are_valid_amounts(self):
+        diagnostic, _, turnovers = self.parse(payload([dict(EARLY, amount=0),
+                                                       dict(LATEST, amount=10**18)]))
+        self.assertEqual(diagnostic.status, "complete_window")
+        self.assertEqual(turnovers, {SESSIONS[0]: Decimal("0"), SESSIONS[1]: Decimal("1e18")})
+
+    def test_absent_and_null_amounts_are_missing_and_deduplicate(self):
+        rows = [EARLY, dict(EARLY, amount=None), dict(LATEST, amount=None)]
+        diagnostic, _, turnovers = self.parse(payload(rows))
+        self.assertEqual((diagnostic.status, diagnostic.duplicate_rows), ("complete_window", 1))
+        self.assertEqual(turnovers, dict.fromkeys(SESSIONS))
+
+    def test_identical_close_and_amount_pairs_deduplicate(self):
+        rows = [dict(LATEST, amount=123), EARLY, dict(LATEST, close=12.0, amount=123.0)]
+        diagnostic, _, turnovers = self.parse(payload(rows))
+        self.assertEqual((diagnostic.status, diagnostic.duplicate_rows), ("complete_window", 1))
+        self.assertEqual(turnovers, {SESSIONS[0]: None, SESSIONS[1]: Decimal("123")})
+
+    def test_bad_amount_rejects_session_even_with_a_valid_duplicate(self):
+        for amount in (-1, False, True, "12.5", 10**18 + 1, [], {}):
+            with self.subTest(amount=amount):
+                rows = [EARLY, dict(LATEST, amount=1), dict(LATEST, amount=amount)]
+                self.assertEqual(self.parse(payload(rows)), (provider.ArchiveDiagnostic(
+                    "rejected_window", accepted_sessions=1, rejected_rows=2,
+                    missing_sessions=(SESSIONS[1],)), {}, {}))
+
+    def test_conflict_in_either_close_or_amount_rejects_both_maps(self):
+        for duplicate in (dict(LATEST, amount=2), LATEST, dict(LATEST, amount=None),
+                          dict(LATEST, close=13, amount=1)):
+            with self.subTest(duplicate=duplicate):
+                rows = [EARLY, dict(LATEST, amount=1), duplicate]
+                self.assertEqual(self.parse(payload(rows)), (provider.ArchiveDiagnostic(
+                    "rejected_window", accepted_sessions=1, conflicting_rows=2,
+                    missing_sessions=(SESSIONS[1],)), {}, {}))
+
+    def test_turnover_parser_preserves_close_and_column_checks(self):
+        for row in (dict(LATEST, extra=0), dict(LATEST, close=0), dict(LATEST, close=True),
+                    dict(LATEST, close="12"), dict(LATEST, code="sz399001")):
+            with self.subTest(row=row):
+                self.assertEqual(self.parse(payload([EARLY, dict(row, amount=1)])),
+                                 (provider.ArchiveDiagnostic("rejected_window", accepted_sessions=1,
+                                  rejected_rows=1, missing_sessions=(SESSIONS[1],)), {}, {}))
+
+    def test_original_parser_still_rejects_amount_column(self):
+        for amount in (0, None):
+            with self.subTest(amount=amount):
+                result = provider.parse_archive_window(payload([EARLY, dict(LATEST, amount=amount)]),
+                                                       SYMBOL, SESSIONS, AS_OF)
+                self.assertEqual(result, (provider.ArchiveDiagnostic(
+                    "rejected_window", accepted_sessions=1, rejected_rows=1,
+                    missing_sessions=(SESSIONS[1],)), {}))
+
+    def test_partial_and_invalid_windows_preserve_diagnostics_and_return_empty_maps(self):
+        for body in (payload([]), payload([EARLY]), payload([LATEST]), payload([LATEST] * 5),
+                     payload([], adjustment="qfq"), payload([], code="sz399001"), payload([], status=False),
+                     b" " * (provider.MAX_BODY_BYTES + 1), b"[" * 33 + b"]" * 33,
+                     b'{"code":200,"code":200}', payload([dict(EARLY, amount=float("nan")), LATEST])):
+            with self.subTest(body=body[:60]):
+                diagnostic, _ = provider.parse_archive_window(body, SYMBOL, SESSIONS, AS_OF)
+                self.assertNotEqual(diagnostic.status, "complete_window")
+                self.assertEqual(self.parse(body), (diagnostic, {}, {}))
