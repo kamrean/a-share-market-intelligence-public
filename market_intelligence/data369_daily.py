@@ -66,13 +66,15 @@ def _window(symbol, sessions, as_of):
         raise Invalid("before_archive_candidate_time")
 
 
-def request_url(symbol, sessions, as_of):
+def request_url(symbol, sessions, as_of, *, include_turnover: bool = False) -> str:
     """Plan a narrow GET; sessions must come from a trusted exchange calendar."""
+    if type(include_turnover) is not bool:
+        raise Invalid("invalid_turnover_flag")
     _window(symbol, sessions, as_of)
     previous, latest = sessions
     query = urlencode({
         "code": SYMBOLS[symbol], "start_date": previous, "end_date": latest,
-        "limit": MAX_ROWS, "fields": "date,close",
+        "limit": MAX_ROWS, "fields": "date,close,amount" if include_turnover else "date,close",
     })
     # No adjust parameter uses the documented unadjusted default.
     return f"{ENDPOINT}?{query}"
@@ -190,3 +192,87 @@ def parse_archive_window(body, symbol, sessions, as_of) -> tuple[ArchiveDiagnost
         status = "complete_window"
     diagnostic = ArchiveDiagnostic(status, len(accepted), duplicates, conflicts, rejected, missing)
     return diagnostic, accepted if status == "complete_window" else {}
+
+
+def _close_and_turnover(row, provider_symbol):
+    if set(row) - {"date", "close", "code", "amount"} or row.get("code", provider_symbol) != provider_symbol:
+        return None
+    close = row.get("close")
+    if type(close) not in (int, Decimal) or not Decimal("1e-30") <= close <= 1_000_000_000:
+        return None
+    amount = row.get("amount")
+    if amount is not None:
+        if type(amount) not in (int, Decimal):
+            return None
+        if type(amount) is int:
+            amount = Decimal(str(amount))
+        if not amount.is_finite() or not Decimal("0") <= amount <= Decimal("1e18"):
+            return None
+    return (Decimal(str(close)) if type(close) is int else close), amount
+
+
+def parse_archive_window_with_turnover(
+    body, symbol, sessions, as_of,
+) -> tuple[ArchiveDiagnostic, dict[str, Decimal], dict[str, Decimal | None]]:
+    """Return per-session closes and optional provider amounts for one complete symbol window."""
+    _window(symbol, sessions, as_of)
+    if type(body) is not bytes or not 0 < len(body) <= MAX_BODY_BYTES:
+        return ArchiveDiagnostic("invalid_body", missing_sessions=sessions), {}, {}
+    try:
+        text = body.decode("utf-8")
+        _check_json_depth(text)
+        envelope = json.loads(text, object_pairs_hook=_unique_pairs,
+                              parse_float=_decimal, parse_constant=_nonfinite)
+    except (ValueError, InvalidOperation, RecursionError):
+        return ArchiveDiagnostic("invalid_json", missing_sessions=sessions), {}, {}
+    if (type(envelope) is not dict or type(envelope.get("code")) is not int
+            or envelope["code"] != SUCCESS_CODE or type(envelope.get("data")) is not dict):
+        return ArchiveDiagnostic("invalid_envelope", missing_sessions=sessions), {}, {}
+    data = envelope["data"]
+    provider_symbol = SYMBOLS[symbol]
+    if data.get("code") != provider_symbol:
+        return ArchiveDiagnostic("wrong_symbol", missing_sessions=sessions), {}, {}
+    if data.get("adjust") != "none":
+        return ArchiveDiagnostic("wrong_adjustment", missing_sessions=sessions), {}, {}
+    rows = data.get("rows")
+    if type(rows) is not list or len(rows) > MAX_ROWS:
+        return ArchiveDiagnostic("invalid_rows", missing_sessions=sessions), {}, {}
+
+    dated = {day: [] for day in sessions}
+    rejected = 0
+    for row in rows:
+        if type(row) is not dict or type(row.get("date")) is not str or row["date"] not in dated:
+            rejected += 1
+            continue
+        dated[row["date"]].append(_close_and_turnover(row, provider_symbol))
+
+    closes, turnovers = {}, {}
+    duplicates = conflicts = 0
+    for day, pairs in dated.items():
+        if not pairs:
+            continue
+        valid = [pair for pair in pairs if pair is not None]
+        if len(set(valid)) > 1:
+            conflicts += len(valid)
+            rejected += len(pairs) - len(valid)
+        elif None in pairs:
+            rejected += len(pairs)
+        else:
+            closes[day], turnovers[day] = valid[0]
+            duplicates += len(valid) - 1
+
+    missing = tuple(day for day in sessions if day not in closes)
+    if rejected or conflicts:
+        status = "rejected_window"
+    elif not closes:
+        status = "empty_window"
+    elif sessions[-1] not in closes:
+        status = "stale_window"
+    elif missing:
+        status = "missing_previous_close"
+    else:
+        status = "complete_window"
+    diagnostic = ArchiveDiagnostic(status, len(closes), duplicates, conflicts, rejected, missing)
+    if status == "complete_window":
+        return diagnostic, closes, turnovers
+    return diagnostic, {}, {}

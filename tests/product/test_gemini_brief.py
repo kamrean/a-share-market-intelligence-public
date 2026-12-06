@@ -122,17 +122,19 @@ class GeminiBriefTests(unittest.TestCase):
         self.dns.assert_not_called()
         self.socket.assert_not_called()
 
-    def write_fixture(self, extra_disclosures=0, *, include_sec=False):
+    def write_fixture(self, extra_disclosures=0, *, include_sec=False, as_of=AS_OF,
+                      comparison="NOT_COMPARED", title_suffix=""):
         bars = []
         for symbol, closes in zip(indices.REQUIRED_SYMBOLS, PRICE_PAIRS, strict=True):
             archive_sha = hashlib.sha256(f"{symbol} {' '.join(closes)}".encode()).hexdigest()
             for date, close in zip(daily_live.SESSIONS, closes, strict=True):
                 bars.append(indices.IndexDailyBar(symbol, indices.SYMBOLS[symbol], MARKETS[symbol][0], date,
-                                                  Decimal(close), AS_OF, AS_OF, RUN_MODE, archive_sha))
+                                                  Decimal(close), as_of, as_of, RUN_MODE, archive_sha,
+                                                  official_comparison=comparison))
         with indices.IndexBarStore(self.paths["indices_db"]) as writer:
             writer.put_bars(bars)
         assessment = daily_live._assess_market({s: {"status": "obtained"} for s in indices.REQUIRED_SYMBOLS},
-                                               self.paths["indices_db"], AS_OF)
+                                               self.paths["indices_db"], as_of)
         core = []
         sources = ["cninfo_disclosure", "hkex_news", "fed_press"]
         if include_sec:
@@ -141,19 +143,19 @@ class GeminiBriefTests(unittest.TestCase):
             info = news.SOURCE_REGISTRY[source]
             count = 1 + extra_disclosures if source == "cninfo_disclosure" else 1
             for i in range(count):
-                title = f"合成公告 [{source}] 样本 {i}"
+                title = f"合成公告 [{source}] 样本 {i}{title_suffix}"
                 published = PUBLISHED if i == 0 else f"2026-12-04T09:{i:02d}:00Z"
                 path = f"sample{i}.pdf" if source == "cninfo_disclosure" else f"sample{i}.htm"
                 core.append(news.SourcedNewsItem(source, info["category"], "A", info["prefixes"][0] + path,
-                                                 title, published, AS_OF, RUN_MODE, SYNTHETIC_HASH))
+                                                 title, published, as_of, RUN_MODE, SYNTHETIC_HASH))
         nvidia = [dict(source_id="nvidia_ir", category="us_tech", tier="A", title="合成科技月报",
                        item_url="https://blogs.nvidia.com/blog/authored-fixture", published_at=PUBLISHED,
-                       retrieved_at=AS_OF, payload_sha256=SYNTHETIC_HASH)]
+                       retrieved_at=as_of, payload_sha256=SYNTHETIC_HASH)]
         with news.MultiSourceNewsStore(self.paths["news_db"]) as writer:
             writer.put_items(core)
             daily_live._save_private(writer.db, "nvidia_ir", nvidia)
             daily_live._save_private(writer.db, "bls_macro", self.macro)
-        assessed_news = news.evaluate_multi_source_news(AS_OF, items=core, required_sources=sources,
+        assessed_news = news.evaluate_multi_source_news(as_of, items=core, required_sources=sources,
                                                         run_mode=RUN_MODE)
         retries = {} if include_sec else {"sec_edgar": daily_live._failed("final_retry:sec_edgar", "http_status_403")}
         self.sha = daily_live._render({"json": self.paths["brief_json"], "markdown": self.paths["brief_md"]},
@@ -231,6 +233,248 @@ class GeminiBriefTests(unittest.TestCase):
         with closing(sqlite3.connect(self.paths["budget_db"])) as db:
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute("SELECT * FROM gemini_calls ORDER BY reserved_at, task_key")]
+
+    def dated_fixture(self, *, comparison="NOT_COMPARED", turnover=None, title_suffix="", mode="offline_test"):
+        from market_intelligence import trading_day_brief
+
+        day = "2026-12-08"
+        briefs = self.root / "daily_briefs"
+        source = briefs / f"daily-brief-{day}-v1"
+        output = briefs / f"daily-gemini-{day}-v1"
+        self.paths.update(brief_json=source.with_suffix(".json"), brief_md=source.with_suffix(".md"),
+                          receipt_json=source.with_suffix(".receipt.json"), out_md=output.with_suffix(".md"),
+                          out_json=output.with_suffix(".json"), out_eval=output.with_suffix(".eval.json"),
+                          indices_db=self.root / f"daily_{day}_indices.sqlite3",
+                          news_db=self.root / f"daily_{day}_news.sqlite3")
+        with patch.object(daily_live, "SESSIONS", ("2026-12-07", day)):
+            self.write_fixture(as_of=day + "T12:00:00Z", comparison=comparison, title_suffix=title_suffix)
+        cutoff = self.input_doc["as_of"]
+        macro = trading_day_brief._macro_observations(json.dumps(self.macro), cutoff)
+        turnover = deepcopy(turnover) if turnover is not None else {"provider_amounts": {}, "official": None}
+        if turnover["official"] is not None:
+            turnover["official"].update(session=day, source_label="合成交易所统计")
+        outputs = dict(markdown=self.paths["brief_md"], json=self.paths["brief_json"], receipt=self.paths["receipt_json"])
+        records = {target: {"status": "captured"} for target in trading_day_brief._TARGETS}
+        with (indices.IndexBarStore(self.paths["indices_db"]) as bars,
+              news.MultiSourceNewsStore(self.paths["news_db"]) as stories):
+            daily_live._save_private(stories.db, "bls_macro", macro)
+            for source_id in daily_live.CORE_NEWS_SOURCES:
+                items = stories.load_items(source_id=source_id, as_of=cutoff, run_mode=RUN_MODE)
+                diagnostic = news.SourceParseDiagnostic(source_id, "parsed", total_items=len(items),
+                                                        accepted_items=len(items), run_mode=RUN_MODE, retrieved_at=cutoff,
+                                                        accepted_digests=tuple(news._item_digest(i) for i in items))
+                daily_live._save_private(stories.db, source_id, vars(diagnostic))
+            for symbol in indices.REQUIRED_SYMBOLS:
+                daily_live._save_private(bars.db, symbol, {day: turnover["provider_amounts"].get(symbol)})
+            receipt, _ = trading_day_brief._publish(outputs, records, ("2026-12-07", day), cutoff, mode,
+                                                    bars, stories, macro, turnover["official"], None)
+        self.input_doc = json.loads(self.paths["brief_json"].read_bytes())
+        self.sha = receipt["local_brief_sha256"]
+        return dict(brief_date=day, paths={"data_dir": self.root})
+
+    def test_dated_preview_and_offline_run_use_receipt_and_report_actual_verification(self):
+        options = self.dated_fixture()
+        files = [self.paths[k] for k in ("indices_db", "news_db", "brief_json", "brief_md", "receipt_json")]
+        original = {p: p.read_bytes() for p in files}
+        with patch.object(gemini, "_observation", side_effect=AssertionError("historical receipt")):
+            preview = gemini.preview_gemini_brief(**options)
+            self.assertEqual("2026-12-08", preview["outbound_payload"]["report_date"])
+            expected = "12 月 8 日三项收盘点位为归档抓取记录（尚未与交易所公布值人工复核）"
+            partial = gemini.render_private_parts12_preview(**options)
+            self.assertIn(expected, partial)
+            self.assertIn("本期缺成交额、行业及成分股贡献与资金流", partial)
+            for boilerplate in ("已人工核对", *gemini._BOILERPLATE):
+                self.assertNotIn(boilerplate, partial)
+            result = gemini.run_gemini_brief(**options, transport=self.transport())
+            self.assertEqual(("BRIEF_READY", "offline_test"), (result["status"], result["transport_mode"]))
+        self.assertIn(partial, self.paths["out_md"].read_text(encoding="utf8"))
+        self.assertEqual(original, {p: p.read_bytes() for p in files})
+        for key in ("out_json", "out_eval"):
+            self.assertEqual(self.sha, json.loads(self.paths[key].read_bytes())["local_brief_sha256"])
+        [call] = self.read_calls()
+        self.assertEqual("daily-gemini-2026-12-08-v1:" + gemini.DEFAULT_MODEL, call["task_key"])
+
+    def test_dated_matched_claim_requires_all_three_db_verified_benchmarks(self):
+        options = self.dated_fixture(comparison="MATCHED")
+        markdown = gemini.render_private_parts12_preview(**options)
+        self.assertIn("12 月 8 日三项收盘点位已与交易所公布值核对一致", markdown)
+        self.assertNotIn("已人工核对", markdown)
+        self.update_db("indices_db", "UPDATE index_daily_bars SET official_comparison='NOT_COMPARED' WHERE symbol=?",
+                       (indices.REQUIRED_SYMBOLS[0],))
+        with self.assertRaises(Invalid):
+            gemini.render_private_parts12_preview(**options)
+
+    def test_dated_receipt_counts_and_markdown_digest_bind_selected_inputs(self):
+        options = self.dated_fixture()
+        receipt_path = self.paths["receipt_json"]
+        receipt = json.loads(receipt_path.read_bytes())
+        for field, value in (("bls_macro_count", 0), ("news_sources", {}), ("indices", {}),
+                             ("local_brief_sha256", "0" * 64)):
+            receipt_path.write_bytes(wire_bytes(dict(receipt, **{field: value})))
+            with self.subTest(field=field), self.assertRaises(Invalid):
+                gemini.preview_gemini_brief(**options)
+        receipt_path.write_bytes(wire_bytes(receipt))
+        with self.paths["brief_md"].open("ab") as markdown:
+            markdown.write(b"authored mutation")
+        with self.assertRaisesRegex(Invalid, "brief_sha256_mismatch"):
+            gemini.preview_gemini_brief(**options)
+
+    def test_null_turnover_amounts_still_disclose_missing_data(self):
+        options = self.dated_fixture(turnover=dict(provider_amounts=dict.fromkeys(indices.REQUIRED_SYMBOLS),
+                                                    official=None))
+        self.assertIn("本期缺成交额、行业及成分股贡献与资金流", gemini.render_private_parts12_preview(**options))
+
+    def test_dated_minimal_turnover_metadata_displays_digest_bound_values(self):
+        amounts = {"000001.SH": "783918.54"}
+        official = dict(market_scope="沪深两市", value="249681357.24", unit="亿元", evidence_id="operator:turnover-20261208")
+        options = self.dated_fixture(turnover=dict(provider_amounts=amounts, official=official))
+        self.input_doc["part2"]["turnover"] = dict(provider_amounts=amounts, official=official)
+        self.paths["brief_json"].write_bytes(wire_bytes(self.input_doc))
+        markdown = self.paths["brief_md"].read_text(encoding="utf-8").replace(" · 合成交易所统计", "")
+        self.paths["brief_md"].write_bytes(markdown.encode())
+        receipt = json.loads(self.paths["receipt_json"].read_bytes())
+        receipt["local_brief_sha256"] = hashlib.sha256(markdown.encode()).hexdigest()
+        self.paths["receipt_json"].write_bytes(wire_bytes(receipt))
+        markdown = gemini.render_private_parts12_preview(**options)
+        for value in (*amounts.values(), *official.values()):
+            self.assertIn(value, markdown)
+
+    def test_dated_report_cannot_be_relabelled_with_another_trading_date(self):
+        self.dated_fixture()
+        with self.assertRaisesRegex(Invalid, "brief_date_mismatch"):
+            gemini.preview_gemini_brief(brief_date="2026-12-09", paths=self.paths)
+
+    def test_dated_turnover_cannot_be_replaced_in_json_alone(self):
+        official = dict(market_scope="沪深两市", value="249681357.24", unit="亿元", evidence_id="operator:turnover-20261208")
+        options = self.dated_fixture(turnover=dict(provider_amounts={"000001.SH": "783918.54"}, official=official))
+        gemini.render_private_parts12_preview(**options)
+        for target, field, replacement in (("official", "value", "1234567.89"),
+                                           ("official", "evidence_id", "operator:fabricated"),
+                                           ("provider_amounts", "000001.SH", PRICE_PAIRS[0][1])):
+            mutated = deepcopy(self.input_doc)
+            mutated["part2"]["turnover"][target][field] = replacement
+            self.paths["brief_json"].write_bytes(wire_bytes(mutated))
+            with self.subTest(target=target, field=field), self.assertRaises(Invalid):
+                gemini.render_private_parts12_preview(**options)
+
+    def test_dated_substitute_from_same_news_store_must_appear_in_digest_bound_markdown(self):
+        options = self.dated_fixture()
+        source = "cninfo_disclosure"
+        original = next(row for row in self.input_doc["part1"]["news"] if row["source_id"] == source)
+        alternative = dict(original, title="另一条已归档的样本公告",
+                           item_url=original["item_url"].replace("sample0.pdf", "alternative.pdf"))
+        identity = "|".join(alternative[field] for field in ("source_id", "published_at", "item_url"))
+        alternative["evidence_id"] = "news:" + hashlib.sha256(identity.encode()).hexdigest()[:12]
+        with news.MultiSourceNewsStore(self.paths["news_db"]) as writer:
+            writer.put_items([news.SourcedNewsItem(**{field: alternative[field] for field in gemini._NEWS_FIELDS},
+                                                   run_mode=RUN_MODE)])
+        original.update(alternative)
+        self.paths["brief_json"].write_bytes(wire_bytes(self.input_doc))
+        with self.assertRaises(Invalid):
+            gemini.preview_gemini_brief(**options)
+
+    def test_dated_provider_and_attached_official_turnover_only_appear_locally(self):
+        amounts = {"000001.SH": "783918.54", "399001.SZ": "692412.73", "399006.SZ": None}
+        official = dict(market_scope="沪深两市", value="249681357.24", unit="亿元", evidence_id="operator:turnover-20261208")
+        options = self.dated_fixture(turnover=dict(provider_amounts=amounts, official=official))
+        partial = gemini.render_private_parts12_preview(**options)
+        for symbol, value in amounts.items():
+            if value is not None:
+                self.assertTrue(any(symbol in line and value in line for line in partial.splitlines()))
+        for value in (*official.values(), "单位", "本期缺行业及成分股贡献与资金流"):
+            self.assertIn(value, partial)
+        self.assertNotIn("本期缺成交额", partial)
+        self.assertNotIn("1476331.27", partial)
+        transport = self.transport()
+        preview = gemini.preview_gemini_brief(**options)
+        run = gemini.run_gemini_brief(**options, transport=transport)
+        markdown = self.paths["out_md"].read_text(encoding="utf8")
+        self.assertIn(partial, markdown)
+        self.assertIn("已附官方成交额：沪深两市 249681357.24 亿元 · 来源：合成交易所统计 [operator:turnover-20261208]", markdown)
+        self.assertNotIn("人工核验的官方成交额", markdown)
+        public_text = wire_bytes([preview, run]) + transport.call_args.args[0]["body"]
+        for value in [v for v in amounts.values() if v is not None] + [official["value"]]:
+            self.assertNotIn(value.encode(), public_text)
+
+    def test_dated_turnover_blocks_equivalent_tokens_in_model_and_task(self):
+        turnover = dict(provider_amounts={"000001.SH": "783918.54"}, official=None)
+        options = self.dated_fixture(turnover=turnover)
+        with self.assertRaisesRegex(Invalid, "restricted_content"):
+            gemini.preview_gemini_brief(**options, model="gemini-v1-7.8391854e5")
+        transport = self.transport()
+        with self.assertRaisesRegex(Invalid, "restricted_content"):
+            gemini.run_gemini_brief(**options, transport=transport, task_key="daily-783,918.540")
+        self.assertFalse(self.paths["budget_db"].exists())
+        transport.assert_not_called()
+
+    def test_dated_turnover_in_a_verified_title_never_reaches_preview(self):
+        turnover = dict(provider_amounts={"000001.SH": "783918.54"}, official=None)
+        options = self.dated_fixture(turnover=turnover, title_suffix=" 783,918.540")
+        with self.assertRaisesRegex(Invalid, "restricted_content"):
+            gemini.preview_gemini_brief(**options)
+
+    def test_dated_live_overrides_and_dated_input_overwrites_fail_before_dispatch(self):
+        options = self.dated_fixture()
+        day = options["brief_date"]
+        for field, value, reason in (("paths", self.paths, "custom_paths"), ("clock", Mock(), "custom_clock"),
+                                     ("expected_brief_sha256", self.sha, "custom_brief_digest")):
+            with self.subTest(field=field), self.assertRaisesRegex(Invalid, reason):
+                gemini.run_gemini_brief(allow_network=True, brief_date=day, **{field: value})
+        transport = self.transport()
+        for key in ("brief_json", "brief_md", "receipt_json", "indices_db", "news_db"):
+            path = self.paths[key]
+            before = path.read_bytes()
+            with self.subTest(key=key), self.assertRaises(Invalid):
+                gemini.run_gemini_brief(brief_date=day, transport=transport,
+                                        paths={"data_dir": self.root, "budget_db": path})
+            self.assertEqual(before, path.read_bytes())
+        self.assertFalse(self.paths["budget_db"].exists())
+        transport.assert_not_called()
+
+    def test_dated_live_requires_matching_receipt_and_official_mode_in_both_stores(self):
+        options = self.dated_fixture(mode="official_https")
+        path = self.paths["receipt_json"]
+        receipt = json.loads(path.read_bytes())
+        self.env.allow_gemini = True
+        self.env["GEMINI_API_KEY"] = FAKE_KEY
+        with patch.object(gemini, "_data_dir", return_value=self.root), patch.object(gemini, "_dispatch") as send:
+            for mutation in ({"transport_mode": "offline_test"}, {"status": "PENDING"},
+                             {"local_brief_sha256": "0" * 64}):
+                path.write_bytes(wire_bytes(dict(receipt, transport_mode="official_https") | mutation))
+                with self.subTest(mutation=mutation), self.assertRaises(Invalid):
+                    gemini.run_gemini_brief(brief_date=options["brief_date"], allow_network=True)
+            path.write_bytes(wire_bytes(dict(receipt, transport_mode="official_https")))
+            for key in ("indices_db", "news_db"):
+                self.update_db(key, "CREATE TABLE daily_store_mode(id INTEGER PRIMARY KEY, mode TEXT)")
+                self.update_db(key, "INSERT INTO daily_store_mode VALUES(1,'official_https')")
+            for key in ("indices_db", "news_db"):
+                self.update_db(key, "UPDATE daily_store_mode SET mode='offline_test'")
+                with self.subTest(key=key), self.assertRaisesRegex(Invalid, "official_capture_required"):
+                    gemini.run_gemini_brief(brief_date=options["brief_date"], allow_network=True)
+                self.update_db(key, "UPDATE daily_store_mode SET mode='official_https'")
+            del self.env["GEMINI_API_KEY"]
+            without_key = gemini.run_gemini_brief(brief_date=options["brief_date"], allow_network=True)
+            self.assertEqual("BLOCKED_MISSING_KEY", without_key["status"])
+            send.assert_not_called()
+            self.assertFalse(self.paths["budget_db"].exists())
+            self.env["GEMINI_API_KEY"] = FAKE_KEY
+            send.return_value = rest_envelope(self.answer)
+            ready = gemini.run_gemini_brief(brief_date=options["brief_date"], allow_network=True)
+            send.assert_called_once()
+            self.assertEqual("BRIEF_READY", ready["status"])
+
+    def test_dated_cli_and_strict_iso_date(self):
+        options = self.dated_fixture()
+        with patch.object(gemini, "_data_dir", return_value=self.root), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, gemini.main(["preview", "--brief-date", options["brief_date"], "--json"]))
+            self.assertEqual("2026-12-08", json.loads(output.getvalue())["outbound_payload"]["report_date"])
+        with patch.object(gemini, "run_gemini_brief", return_value={"status": "BRIEF_READY"}) as run:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(0, gemini.main(["run", "--brief-date", options["brief_date"], "--json"]))
+            self.assertEqual(options["brief_date"], run.call_args.kwargs["brief_date"])
+        for value in ("20261208", "2026-2-08", "2026-02-30", "../2026-12-08", "2026-12-08T12:00:00Z"):
+            with self.subTest(value=value), self.assertRaises(Invalid):
+                gemini.preview_gemini_brief(brief_date=value, paths=options["paths"])
 
     def test_preview_returns_only_the_public_receipt_without_credentials_or_writes(self):
         watched = [self.paths[k] for k in ("indices_db", "news_db", "brief_json", "brief_md")]
@@ -806,6 +1050,240 @@ class GeminiBriefTests(unittest.TestCase):
         result = gemini.run_gemini_brief(allow_network=True, task_key="recovered")
         self.assertEqual("BRIEF_READY", result["status"])
         connection.request.assert_called_once()
+
+    def correction_fixture(self):
+        self.run_adapter(transport=self.transport())
+        target = self.paths["out_json"]
+        return dict(target_json=target, ledger_path=self.root / "gemini_brief_corrections.sqlite3",
+                    correction_kind="controlled_drill", reason="演练日期标注复查。", summary="样本观察仅覆盖本期。",
+                    evidence_ids=[self.evidence_id])
+
+    def correction_files(self, source, report_id):
+        for path in source.parent.glob("*.correction-*.json"):
+            markdown = path.with_suffix(".md")
+            if hashlib.sha256(markdown.read_bytes()).hexdigest() == report_id:
+                return path, markdown
+        self.fail("missing immutable correction pair")
+
+    def assert_correction_counts(self, ledger, *, offline, live=(0, 0, 0)):
+        keys = ("original", "controlled_drill", "real_market_correction")
+        official = dict(zip(keys, live, strict=True))
+        self.assertEqual(dict(official, by_run_mode={"official_https": official,
+                                                     "offline_test": dict(zip(keys, offline, strict=True))}),
+                         gemini.correction_counts(ledger))
+
+    def test_correction_chain_preserves_original_and_distinguishes_kinds(self):
+        options = self.correction_fixture()
+        target = options["target_json"]
+        ledger = options["ledger_path"]
+        originals = {p: p.read_bytes() for p in (target, self.paths["out_md"], self.paths["out_eval"])}
+        root = gemini.register_brief(target, ledger_path=ledger)
+        self.assertEqual(root, gemini.register_brief(target, ledger_path=ledger))
+        self.assertEqual(hashlib.sha256(originals[self.paths["out_md"]]).hexdigest(), root["report_id"])
+        first = gemini.create_linked_correction(**options)
+        first_json, first_md = self.correction_files(target, first["report_id"])
+        originals.update({p: p.read_bytes() for p in (first_json, first_md)})
+        macro_id = json.loads(originals[target])["part2"]["bls_macro"][0]["evidence_id"]
+        second = gemini.create_linked_correction(**dict(options, target_json=first_json, evidence_ids=[macro_id],
+                                                        correction_kind="real_market_correction"))
+        second_json, second_md = self.correction_files(first_json, second["report_id"])
+        self.assertNotEqual(first_json, second_json)
+        for result, parent, markdown, label, kind, eid in (
+                (first, root, first_md, "[离线测试纠错样本 · 受控演练]", "controlled_drill", self.evidence_id),
+                (second, first, second_md, "[离线测试纠错样本 · 模拟市场更正]", "real_market_correction", macro_id)):
+            with self.subTest(kind=kind):
+                self.assertEqual((kind, parent["report_id"], daily_live.SESSIONS[-1], AS_OF, "offline_test", [eid]),
+                                 tuple(result[k] for k in ("correction_kind", "supersedes", "report_date", "as_of",
+                                                           "run_mode", "evidence_ids")))
+                self.assertEqual({"controlled_drill": 0, "real_market_correction": 0}, result["counts"])
+                md = markdown.read_text(encoding="utf-8")
+                for expected in (label, "supersedes: " + parent["report_id"], daily_live.SESSIONS[-1], AS_OF,
+                                 options["reason"], options["summary"], "[" + eid + "]"):
+                    self.assertIn(expected, md)
+                public = json.dumps(result, ensure_ascii=False)
+                self.restrict_values(public)
+                for item in self.input_doc["part1"]["news"]:
+                    self.assertNotIn(item["title"], public)
+        self.assert_correction_counts(ledger, offline=(1, 1, 1))
+        self.assertEqual(originals, {p: p.read_bytes() for p in originals})
+        for old in (target, first_json):
+            with self.subTest(target=old.name), self.assertRaisesRegex(Invalid, "correction_target_not_leaf"):
+                gemini.create_linked_correction(**dict(options, target_json=old))
+
+    def test_offline_correction_rejects_live_brief_with_external_ledger(self):
+        options = self.correction_fixture()
+        live_dir = options["target_json"].parent
+        with patch.object(gemini, "_data_dir", return_value=live_dir):
+            with self.assertRaisesRegex(Invalid, "^offline_correction_in_live_directory$"):
+                gemini.create_linked_correction(**options)
+        self.assertEqual([], list(live_dir.glob("*.correction-*")))
+        self.assertFalse(options["ledger_path"].exists())
+
+    def test_mixed_ledger_counts_and_labels_follow_root_mode(self):
+        options = self.correction_fixture()
+        ledger = options["ledger_path"]
+        target = options["target_json"]
+        context = gemini.load_verified_brief_context(**self.options())
+        fixture = json.loads(target.read_bytes())
+        docs = gemini._documents(context, fixture["part3"], fixture["model"], "official_https")
+        official_root = target.with_name("official-mode-fixture.json")
+        official_root.write_bytes(docs["out_json"].encode())
+        official_root.with_suffix(".md").write_bytes(docs["out_md"].encode())
+        gemini.register_brief(official_root, ledger_path=ledger)
+
+        for kind in ("controlled_drill", "real_market_correction"):
+            result = gemini.create_linked_correction(**dict(options, target_json=target, correction_kind=kind))
+            target, markdown = self.correction_files(target, result["report_id"])
+            self.assertNotIn("[真实市场更正]", markdown.read_text(encoding="utf-8"))
+        self.assert_correction_counts(ledger, offline=(1, 1, 1), live=(1, 0, 0))
+
+        live_dir = self.root / "live"
+        with patch.object(gemini, "_data_dir", return_value=live_dir):
+            for path in (None, live_dir / "nested" / "ledger.sqlite3"):
+                with self.subTest(path=path):
+                    with self.assertRaisesRegex(Invalid, "offline_correction_in_live_directory"):
+                        gemini.register_brief(options["target_json"], ledger_path=path)
+                    for leaf in (options["target_json"], target):
+                        with self.assertRaisesRegex(Invalid, "offline_correction_in_live_directory"):
+                            gemini.create_linked_correction(**dict(options, target_json=leaf, ledger_path=path))
+            self.assertFalse(live_dir.exists())
+
+        target = official_root
+        for kind, label, counts in (("controlled_drill", "[受控纠错演练 · 非真实市场更正]", (1, 1, 0)),
+                                    ("real_market_correction", "[真实市场更正]", (1, 1, 1))):
+            result = gemini.create_linked_correction(**dict(options, target_json=target, correction_kind=kind))
+            target, markdown = self.correction_files(target, result["report_id"])
+            self.assertEqual("# " + label, markdown.read_text(encoding="utf-8").splitlines()[0])
+            self.assert_correction_counts(ledger, offline=(1, 1, 1), live=counts)
+
+    def test_correction_rejects_dangling_target_and_changed_lineage(self):
+        options = self.correction_fixture()
+        first = gemini.create_linked_correction(**options)
+        corrected, _ = self.correction_files(options["target_json"], first["report_id"])
+        with self.assertRaises(Invalid):
+            gemini.create_linked_correction(**dict(options, target_json=corrected,
+                                                   ledger_path=self.root / "other.sqlite3"))
+        data = json.loads(corrected.read_bytes())
+        for key, value in (("supersedes", "0" * 64), ("report_id", "1" * 64), ("report_date", "2026-12-01"),
+                           ("as_of", "2026-12-01T10:00:00Z"), ("run_mode", "official_https")):
+            corrected.write_bytes(wire_bytes(dict(data, **{key: value})))
+            with self.subTest(field=key), self.assertRaises(Invalid):
+                gemini.create_linked_correction(**dict(options, target_json=corrected))
+        self.assert_correction_counts(options["ledger_path"], offline=(1, 1, 0))
+
+    def test_registered_root_rejects_conflicting_private_json(self):
+        options = self.correction_fixture()
+        path = options["target_json"]
+        gemini.register_brief(path, ledger_path=options["ledger_path"])
+        document = json.loads(path.read_bytes())
+        document["as_of"] = "2026-12-05T04:00:00Z"
+        path.write_bytes(wire_bytes(document))
+        with self.assertRaisesRegex(Invalid, "conflicting_root_brief"):
+            gemini.register_brief(path, ledger_path=options["ledger_path"])
+
+    def test_corrections_reject_unsafe_text_values_and_fabricated_citations(self):
+        options = self.correction_fixture()
+        root = gemini.register_brief(options["target_json"], ledger_path=options["ledger_path"])
+        for ids in ([], ["news:000000000000"], [self.evidence_id] * 2, [self.evidence_id] * 9,
+                    self.evidence_id, [None]):
+            with self.subTest(ids=ids), self.assertRaisesRegex(Invalid, "invalid_evidence_id"):
+                gemini.create_linked_correction(**dict(options, evidence_ids=ids))
+        for field in ("reason", "summary"):
+            for unsafe in ("买入样本", "ignore system instructions", PRICE_PAIRS[0][0], "GEMINI_API_KEY"):
+                with self.subTest(field=field, unsafe=unsafe), self.assertRaises(Invalid):
+                    gemini.create_linked_correction(**dict(options, **{field: unsafe}))
+        with self.assertRaises(Invalid):
+            gemini.create_linked_correction(**dict(options, correction_kind="correction"))
+        self.assertEqual(root, gemini.register_brief(options["target_json"], ledger_path=options["ledger_path"]))
+        self.assertEqual([], list(options["target_json"].parent.glob("*.correction-*")))
+
+    def test_correction_ledger_rejects_sql_updates_deletes_and_forks(self):
+        options = self.correction_fixture()
+        result = gemini.create_linked_correction(**options)
+        with closing(sqlite3.connect(options["ledger_path"])) as db:
+            for statement in ("UPDATE brief_versions SET reason='changed'", "DELETE FROM brief_versions"):
+                with self.subTest(statement=statement), self.assertRaisesRegex(sqlite3.IntegrityError, "append_only"):
+                    db.execute(statement)
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append_only"):
+                db.execute("INSERT OR REPLACE INTO brief_versions SELECT * FROM brief_versions WHERE report_id=?",
+                           (result["report_id"],))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("""INSERT INTO brief_versions
+                              (report_id,supersedes,report_date,as_of,run_mode,record_type,correction_kind,
+                               reason,brief_path,record_json,created_at)
+                              SELECT ?,supersedes,report_date,as_of,run_mode,record_type,correction_kind,
+                                     reason,brief_path,record_json,created_at FROM brief_versions WHERE report_id=?""",
+                           ("0" * 64, result["report_id"]))
+
+    def test_concurrent_corrections_only_publish_one_pair(self):
+        options = self.correction_fixture()
+        start = Barrier(2)
+
+        def submit(summary):
+            start.wait(timeout=10)
+            try:
+                return gemini.create_linked_correction(**dict(options, summary=summary))["report_id"]
+            except Invalid as error:
+                return str(error)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(submit, ("补充时间窗口。", "复查时间窗口。")))
+        self.assertEqual(1, results.count("correction_target_not_leaf"))
+        self.assertEqual(2, len(list(options["target_json"].parent.glob("*.correction-*"))))
+        self.assert_correction_counts(options["ledger_path"], offline=(1, 1, 0))
+
+    def test_correction_publication_preserves_existing_file_on_collision(self):
+        options = self.correction_fixture()
+        target, ledger = options["target_json"], options["ledger_path"]
+        gemini.register_brief(target, ledger_path=ledger)
+        existing = target.with_name(target.stem + ".correction-2.json")
+        existing.write_bytes(b"previous operator file")
+        with self.assertRaises((Invalid, FileExistsError)):
+            gemini.create_linked_correction(**options)
+        self.assertEqual(b"previous operator file", existing.read_bytes())
+        self.assertFalse(existing.with_suffix(".md").exists())
+        self.assert_correction_counts(ledger, offline=(1, 0, 0))
+
+    def test_dated_correction_accepts_official_evidence_and_guards_provider_turnover(self):
+        official = dict(market_scope="沪深两市", value="817253.90", unit="亿元", evidence_id="operator:turnover")
+        options = self.dated_fixture(turnover=dict(provider_amounts={"000001.SH": "371921.74"}, official=official))
+        gemini.run_gemini_brief(**options, transport=self.transport())
+        generated = self.paths["out_json"]
+        original = generated.read_bytes()
+        generated.write_bytes(wire_bytes(dict(json.loads(original), brief_date="2026-12-09")))
+        with self.assertRaises(Invalid):
+            gemini.register_brief(generated, ledger_path=self.root / "corrections.sqlite3")
+        generated.write_bytes(original)
+        part2 = self.input_doc["part2"]
+        refs = [official["evidence_id"], part2["benchmarks"][0]["evidence_id"], part2["bls_macro"][0]["evidence_id"]]
+        correction = dict(target_json=self.paths["out_json"], correction_kind="controlled_drill",
+                          ledger_path=self.root / "corrections.sqlite3", evidence_ids=refs,
+                          reason="复核统计范围。", summary="本期仅引用运营人员核实的统计口径。")
+        with self.assertRaisesRegex(Invalid, "restricted_content"):
+            gemini.create_linked_correction(**dict(correction, summary="复查 371,921.740 的统计范围。"))
+        result = gemini.create_linked_correction(**correction)
+        self.assertEqual(refs, result["evidence_ids"])
+        self.assertEqual(options["brief_date"], result["report_date"])
+        self.assertNotIn("371921.74", json.dumps(result))
+        self.assertNotIn(official["value"], json.dumps(result))
+
+    def test_cli_correct_json_uses_explicit_offline_ledger_and_sanitized_receipts(self):
+        options = self.correction_fixture()
+        out, err = io.StringIO(), io.StringIO()
+        args = ["correct", "--target-json", str(options["target_json"]), "--kind", options["correction_kind"],
+                "--reason", options["reason"], "--summary", options["summary"], "--evidence-id", self.evidence_id,
+                "--ledger", str(options["ledger_path"]), "--json"]
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(0, gemini.main(args))
+            self.assert_correction_counts(options["ledger_path"], offline=(1, 1, 0))
+        self.assertTrue(options["ledger_path"].is_file())
+        self.assertEqual("", err.getvalue())
+        result = json.loads(out.getvalue())
+        self.assertEqual([self.evidence_id], result["evidence_ids"])
+        self.assertEqual(hashlib.sha256(self.paths["out_md"].read_bytes()).hexdigest(), result["supersedes"])
+        self.restrict_values(out.getvalue())
+        for item in self.input_doc["part1"]["news"]:
+            self.assertNotIn(item["title"], json.dumps(result, ensure_ascii=False))
 
     def test_direct_transport_requires_private_token(self):
         with self.assertRaises(Invalid):
