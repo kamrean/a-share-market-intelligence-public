@@ -55,12 +55,12 @@ def stored_window(bars):
 
 
 class IndexBriefTests(unittest.TestCase):
-    def assert_blocked(self, assessment, symbol, status, reason):
-        self.assertEqual((assessment["market_status"], assessment["gate_status"],
-                          assessment["publishable"]), ("BLOCK", "BLOCK", False))
+    def assert_blocked(self, assessment, symbol, status, reason, comparison="NOT_COMPARED"):
+        self.assertEqual((assessment["market_status"], assessment["gate_status"]), ("BLOCK", "BLOCK"))
+        self.assertIs(assessment["publishable"], False)
         row = next(row for row in assessment["benchmarks"] if row["symbol"] == symbol)
         self.assertEqual((row["status"], row["reason"], row["official_comparison"]),
-                         (status, reason, "NOT_COMPARED"))
+                         (status, reason, comparison))
         self.assertEqual([row[field] for field in NUMERIC_FIELDS], [None] * 4)
         self.assertIn(reason, assessment["reasons"])
         with self.assertRaises(Invalid) as caught:
@@ -200,6 +200,29 @@ class IndexBriefTests(unittest.TestCase):
         self.assert_blocked(assessment, FIRST, "conflicting", "conflicting_market_evidence")
         self.assertEqual(sanitize_market_receipt(assessment)["conflicting_benchmarks"], [FIRST])
 
+    def test_official_comparison_mismatch_blocks_complete_window(self):
+        bars, diagnostics = complete_input()
+        for session in SESSIONS:
+            with self.subTest(session=session):
+                mismatched = tuple(replace(bar, official_comparison="MISMATCH")
+                                   if (bar.symbol, bar.session_id) == (FIRST, session) else bar for bar in bars)
+                assessment = evaluate_369_market(SESSIONS, AS_OF, CALENDAR, bars=mismatched, diagnostics=diagnostics)
+                self.assertEqual(assessment["reasons"], ["official_comparison_mismatch"])
+                self.assert_blocked(assessment, FIRST, "conflicting", "official_comparison_mismatch", "MISMATCH")
+                receipt = sanitize_market_receipt(assessment)
+                self.assertEqual(receipt["conflicting_benchmarks"], [FIRST])
+                self.assertEqual(receipt["obtained_cells"], 4)
+
+    def test_matched_benchmarks_remain_publishable(self):
+        bars, diagnostics = complete_input(official_comparison="MATCHED")
+        assessment = evaluate_369_market(SESSIONS, AS_OF, CALENDAR, bars=bars, diagnostics=diagnostics)
+        self.assertEqual((assessment["market_status"], assessment["gate_status"]), ("PASS", "DEGRADED"))
+        self.assertIs(assessment["publishable"], True)
+        self.assertEqual(assessment["reasons"], [])
+        self.assertEqual(sanitize_market_receipt(assessment)["obtained_cells"], 6)
+        market = render_369_daily_brief(assessment)["parts"][1]
+        self.assertEqual(market.count("official_comparison=MATCHED"), len(REQUIRED_SYMBOLS))
+
     def test_invalid_row_does_not_mask_conflicting_closes(self):
         bars, diagnostics = complete_input()
         previous, latest = SESSIONS
@@ -314,6 +337,14 @@ class IndexBriefTests(unittest.TestCase):
             with self.subTest(benchmarks=benchmarks), self.assertRaisesRegex(
                     Invalid, "^publication_blocked:incomplete_required_benchmarks$"):
                 render_369_daily_brief({"market_status": "PASS", "sessions": list(SESSIONS), "benchmarks": benchmarks})
+
+    def test_publication_rejects_official_comparison_mismatch_in_pass_assessment(self):
+        bars, _ = complete_input()
+        assessment = evaluate_369_market(SESSIONS, AS_OF, CALENDAR, bars=bars)
+        first, *rest = assessment["benchmarks"]
+        forged = dict(assessment, market_status="PASS", benchmarks=[dict(first, official_comparison="MISMATCH"), *rest])
+        with self.assertRaisesRegex(Invalid, "^publication_blocked:official_comparison_mismatch$"):
+            render_369_daily_brief(forged)
 
     def test_mixed_run_modes_are_rejected(self):
         bars, _ = complete_input()

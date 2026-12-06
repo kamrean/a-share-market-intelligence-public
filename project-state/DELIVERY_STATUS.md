@@ -6,8 +6,8 @@ Update only this file when stage progress changes; keep permanent north star,
 red lines, and milestone definitions in `AGENTS.md`.
 
 - **Last updated**: 2026-12-06
-- **Current mainline base**: PR #24 on `origin/main` (`1dc6ecb0ccb86682ed3ea375b7a7bce11dc3bc75`).
-- **Active PR**: P4FIRSTDATA PR #25 on `stage7-first-daily-live`, aligned to PR #24. The historical capture is recorded at `c71089a`.
+- **Current mainline base**: PR #25 merged on `origin/main` (`465e7946f8a7a889b451ca7a2b14d6832d46dad3`), including PR #24 (`1dc6ecb`).
+- **Active PR**: M2 Hybrid Gemini Brief (`stage8-m2-gemini-brief`).
 - **Current Stage Goal**: Produce the **first local three-part A-share daily brief** using real data and a single real model, complete human evidence verification, preserve compliant evaluation samples/human verdicts/failure cases, and distinguish any controlled correction drill from real market corrections.
 - **Work-Package Scope Lock**: Once approved, lock scope to the named files and acceptance criteria; record non-blocking findings in the P2 backlog instead of expanding active scope.
 
@@ -25,8 +25,8 @@ red lines, and milestone definitions in `AGENTS.md`.
 
 | Milestone | Status | Real Evidence & Honest Assessment |
 | --- | --- | --- |
-| **M1: Real A-share core data** | `LIVE_VERIFIED` (3-index closes) / `LIVE_FETCHED` (4 news + 2 BLS macro; turnover/sector/flow gaps remain) | The operator verified the three December 4 closes. The capture and source counts are detailed below. |
-| **M2: First local real-data + real-model daily brief** | `IN_PROGRESS` | Highest current priority. The operator reviewed the deterministic brief and an interactive model draft. The product Gemini adapter and human acceptance of its brief are pending. |
+| **M1: Real A-share core data** | `LIVE_VERIFIED` (three `2026-12-04` index closes) / `LIVE_FETCHED` (4 primary news sources and 2 BLS macro series) | The operator verified the three closes against exchange publications. Daily turnover, sector and constituent contribution, and fund flow remain gaps. |
+| **M2: First local real-data + real-model daily brief** | `IN_PROGRESS` | The PR handoff records implementation and offline verification of the hybrid brief. Real product Gemini calls remain **0**. The first product Gemini brief and per-claim human acceptance are pending. |
 | **M3: Error handling & linked corrections** | `OFFLINE_VERIFIED` | Synthetic fixtures cover the append-only ledger and linked corrections. Real-run controlled drills and observed market corrections both stand at zero. |
 | **M4: Private phone delivery (Telegram)** | `NOT_STARTED` | Telegram is deferred to the final delivery step at M4, after local brief review and correction validation. |
 | **M5: Unattended VPS deployment** | `NOT_STARTED` | Authorized scheduled operation on a VPS is deferred to M5. |
@@ -43,21 +43,25 @@ red lines, and milestone definitions in `AGENTS.md`.
 
 ### M2 local brief and operator review
 
-The first deterministic three-part real-data brief was generated locally without
-a model and stored privately outside Git. The receipt records
+The operator reviewed the private deterministic three-part real-data brief and
+an interactive `gpt-6.2-astra` draft (trial `01a24461-1bf9-71c1-927c-566fe0fa4b89`).
+The deterministic brief's receipt records
 `local_brief_sha256 = ddf52f56d69e18ef8a96bdafbf5b9739ad0bb3fd44ffb6c1c9ce63f6c0194713`.
-An operator-local interactive `gpt-6.2-astra` trial produced a research-enhanced
-draft (trial `01a24461-1bf9-71c1-927c-566fe0fa4b89`). The operator reviewed
-both outputs. The product Gemini adapter remains unintegrated
-(`product_model_enabled = false`). Dated end-to-end live MVP runs remain **0/3**.
+
+- `market_intelligence/gemini_brief.py` adds a standard-library Gemini REST adapter. Its strict Red Line 2 outbound allowlist excludes raw 369 price levels. A standalone, single-table SQLite ledger enforces the call budget, and a `FORBIDDEN` guard rejects trade instructions.
+- Parts 1–2 are rendered deterministically in Chinese. They omit verbose `api.369.top` and `NOT_COMPARED` boilerplate and label the BLS series 美国城市全体消费者物价指数 (US CPI-U) and 美国非农就业总人数 (US Total Nonfarm Payrolls). Offline `preview` shows the sanitized outbound content with **0 requests**. The adapter also supports private `.eval.json` evaluation samples.
+- The full offline adapter suite is `tests/product/test_gemini_brief.py`. The P1 mismatch guard in `market_intelligence/index_brief_369.py` has regression coverage in `tests/product/test_index_brief_369.py`.
+
+The host `GEMINI_API_KEY` is not yet set. The first product Gemini call and
+per-claim human acceptance remain pending. Dated end-to-end live MVP runs remain **0/3**.
 
 ## 2. Current Blockers
 
 **Resolved input alignment.** P4FIRSTDATA paired the `2026-12-04` market close
 with same-`as_of` news in the `2026-12-05` capture.
 
-1. **Product Gemini model adapter and operator brief formatting rules.** Replace the interactive `gpt-6.2-astra` trial with the product Gemini adapter and enforce budget caps. Keep raw 369 price levels and restricted payloads in private storage outside Git. Send only authorized factual summaries and evidence IDs to the model. Omit verbose `api.369.top`, `NOT_COMPARED` and unlinked-quote boilerplate from user-facing briefs. Retain machine provenance in sanitized JSON and logs. Label the BLS series in plain language as `CUUR0000SA0` (US CPI-U / 美国城市全体消费者物价指数) and `CES0000000001` (US Total Nonfarm Payrolls / 美国非农就业总人数).
-2. **Market depth requested by the operator.** Supplement daily turnover (成交额) and sector and constituent contribution (行业及成分股贡献). Verify why fund flow is `null` and how it can be integrated into future briefs.
+1. **First product Gemini run and per-claim acceptance.** The adapter, privacy allowlist, budget ledger and operator formatting rules are implemented and verified offline. The operator must set `GEMINI_API_KEY` locally, review the sanitized outbound preview, explicitly run one authorized Gemini call, then check each substantive claim against its evidence IDs and record a verdict.
+2. **Market depth requested by the operator.** The next package after M2 human acceptance covers daily turnover (成交额), sector and constituent contribution (行业及成分股贡献), and investigation of the `null` fund flow field for integration into future briefs.
 
 ## 3. Explicitly Deferred Until After M2 Human Acceptance
 
@@ -71,7 +75,7 @@ with same-`as_of` news in the `2026-12-05` capture.
 
 ## 4. P2 Backlog (Non-Blocking)
 
-- The operator confirmed the `2026-12-04` closes match the exchange published closes. Keep the M2 guard for `index_brief_369.py` and the live runner in the backlog (P1 within M2) so `official_comparison == "MISMATCH"` cannot pass `market_status=PASS`.
+- **Resolved in this PR (P1 within M2).** `market_intelligence/index_brief_369.py` and `market_intelligence/gemini_brief.py` reject `official_comparison == "MISMATCH"` even when the input reports `market_status=PASS`.
 - Add lightweight frozen-sample regression evaluation (e.g., Promptfoo) only after human review of the first real brief reveals recurring error classes.
 - Evaluate Telegram delivery resilience and VPS monitoring once M2–M3 succeed locally.
 

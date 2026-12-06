@@ -114,10 +114,13 @@ class IndexBarStore:
     def __exit__(self, *args): self.close()
 
 def _benchmark(symbol, previous_bars, latest_bars, diagnostic):
-    previous = {bar.close for bar in previous_bars}
-    latest = {bar.close for bar in latest_bars}
     row = dict(symbol=symbol, previous_close=None, latest_close=None, change_points=None,
                change_pct=None, official_comparison="NOT_COMPARED")
+    statuses = {bar.official_comparison for bar in previous_bars + latest_bars}
+    if "MISMATCH" in statuses:
+        return dict(row, status="conflicting", reason="official_comparison_mismatch", official_comparison="MISMATCH")
+    previous = {bar.close for bar in previous_bars}
+    latest = {bar.close for bar in latest_bars}
     if len(previous) > 1 or len(latest) > 1 or (diagnostic and diagnostic.conflicting_rows > 0):
         return dict(row, status="conflicting", reason="conflicting_market_evidence")
     if diagnostic and diagnostic.status != "complete_window":
@@ -133,10 +136,7 @@ def _benchmark(symbol, previous_bars, latest_bars, diagnostic):
         ctx.prec = 100
         points = latest_close - previous_close
         change_pct = ((points / previous_close) * Decimal("100")).quantize(Decimal("0.0001"))
-    statuses = {bar.official_comparison for bar in previous_bars + latest_bars}
-    if "MISMATCH" in statuses:
-        row["official_comparison"] = "MISMATCH"
-    elif statuses == {"MATCHED"}:
+    if statuses == {"MATCHED"}:
         row["official_comparison"] = "MATCHED"
     return dict(row, status="obtained", reason=None, previous_close=previous_text,
                 latest_close=latest_text, change_points=format(points, "f"), change_pct=str(change_pct))
@@ -170,7 +170,8 @@ def evaluate_369_market(sessions, as_of, calendar, *, bars=(), diagnostics=None,
     previous, latest = sessions
     benchmarks = [_benchmark(symbol, cells[symbol, previous], cells[symbol, latest], diagnostics.get(symbol))
                   for symbol in REQUIRED_SYMBOLS]
-    publishable = all(row["status"] == "obtained" for row in benchmarks)
+    publishable = all(row["status"] == "obtained" and row["official_comparison"] != "MISMATCH"
+                      for row in benchmarks)
     return {
         "schema_version": 1, "source_id": SOURCE_ID, "run_mode": run_mode,
         "as_of": as_of, "sessions": list(sessions), "market_status": "PASS" if publishable else "BLOCK",
@@ -183,9 +184,11 @@ def evaluate_369_market(sessions, as_of, calendar, *, bars=(), diagnostics=None,
     }
 
 def render_369_daily_brief(assessment, *, news_items=(), sector_notes=()) -> dict:
+    benchmarks = assessment.get("benchmarks", ())
+    if any(row.get("official_comparison") == "MISMATCH" for row in benchmarks):
+        raise Invalid("publication_blocked:official_comparison_mismatch")
     if assessment.get("market_status") != "PASS":
         raise Invalid("publication_blocked:" + ",".join(assessment.get("reasons", ())))
-    benchmarks = assessment.get("benchmarks", ())
     if [row.get("symbol") for row in benchmarks] != list(REQUIRED_SYMBOLS) or any(
         row.get("status") != "obtained" or any(row.get(k) is None for k in ("previous_close", "latest_close", "change_points", "change_pct"))
         for row in benchmarks):
