@@ -1,0 +1,273 @@
+# Market Intelligence V2 Global Static Contract
+# Frozen in Stage 0 per BLUEPRINT_V2.md
+
+[meta]
+schema_version = 1
+contract_version = "v2.0"
+blueprint_path = "BLUEPRINT_V2.md"
+baseline_commit = "2274cf8"
+sector_taxonomy_path = "contracts/v2_sector_taxonomy.toml"
+
+[meta.capabilities]
+personal_graded_signals_allowed = true
+broker_allowed = false
+order_execution_allowed = false
+portfolio_control_allowed = false
+vps_deployment_allowed = false
+telegram_delivery_allowed = false
+heavy_state_machine_allowed = false
+
+[signals]
+levels = ["L1", "L2", "L3", "L4", "L5"]
+default_level = "L3"
+buy_levels = ["L1", "L2"]
+sell_levels = ["L4", "L5"]
+dual_evidence_required_for_direction = true
+allow_downgrade_direction_flip = false
+forbid_constituent_auto_mapping = true
+risk_decisions = ["APPROVE", "DOWNGRADE_TO_OBSERVE", "REJECT"]
+forbid_direction_on_risk_absent = true
+max_sector_cards = 3
+allow_fewer_than_max_cards = true
+sell_semantics_non_holder = "持仓减持参考，空仓严格回避不抄底"
+price_volume_single_dimension_group = "price_volume"
+future_reminder_not_realized_evidence = true
+
+[formulas]
+cold_start_single_global_gate_forbidden = true
+min_cross_section_coverage = 0.85
+l2_l4_required_formula_ids = [1, 2, 3, 6, 7, 8, 9, 10]
+l1_l5_required_formula_ids = [1, 2, 3, 6, 7, 8, 9, 10, 13]
+long_window_aux_formula_ids = [4, 5, 11]
+optional_formula_ids = [14]
+
+[formulas.thresholds]
+volume_surge_ratio = 1.20
+volume_shrink_ratio = 0.80
+flat_return_band_pct = 0.35
+strong_bull_rs5_min = 0.03
+bull_rs5_min = 0.012
+bear_rs5_max = -0.012
+strong_bear_rs5_max = -0.03
+stagnation_volume_ratio_min = 1.25
+stagnation_max_return = 0.005
+heavy_drop_volume_ratio_min = 1.20
+heavy_drop_max_return = -0.015
+min_resonance_abn_return = 0.01
+min_resonance_abn_volume_ratio = 1.15
+
+[[formulas.definitions]]
+id = 1
+code = "market_multi_horizon_return"
+name_zh = "多期收益率"
+tier = "short_core"
+min_trading_days = 6
+exclude_current_day = false
+required_fields = ["benchmark_close"]
+missing_reason_code = "insufficient_history"
+optional = false
+
+[[formulas.definitions]]
+id = 2
+code = "market_turnover_ratio"
+name_zh = "大盘额比"
+tier = "short_core"
+min_trading_days = 6
+exclude_current_day = true
+required_fields = ["market_total_turnover"]
+missing_reason_code = "insufficient_market_turnover"
+optional = false
+
+[[formulas.definitions]]
+id = 3
+code = "benchmark_style_spread"
+name_zh = "宽基风格分化剪刀差"
+tier = "short_core"
+min_trading_days = 2
+exclude_current_day = false
+required_fields = ["benchmark_399006_close", "benchmark_000001_close"]
+missing_reason_code = "missing_benchmark_pair"
+optional = false
+
+[[formulas.definitions]]
+id = 4
+code = "benchmark_ma_bias"
+name_zh = "均线偏离率与排列"
+tier = "long_aux"
+min_trading_days = 20
+exclude_current_day = false
+required_fields = ["benchmark_close"]
+missing_reason_code = "insufficient_long_history"
+optional = false
+
+[[formulas.definitions]]
+id = 5
+code = "benchmark_vol_drawdown_20d"
+name_zh = "20日波动率与短期最大回撤"
+tier = "long_aux"
+min_trading_days = 21
+exclude_current_day = false
+required_fields = ["benchmark_close"]
+missing_reason_code = "insufficient_long_history"
+optional = false
+
+[[formulas.definitions]]
+id = 6
+code = "sector_relative_strength"
+name_zh = "板块相对超额收益"
+tier = "short_core"
+min_trading_days = 6
+exclude_current_day = false
+required_fields = ["sector_close", "benchmark_close", "taxonomy_version"]
+missing_reason_code = "insufficient_sector_history"
+optional = false
+
+[[formulas.definitions]]
+id = 7
+code = "sector_turnover_share"
+name_zh = "板块成交额占比及5日变化"
+tier = "short_core"
+min_trading_days = 6
+exclude_current_day = false
+required_fields = ["sector_turnover", "market_total_turnover", "taxonomy_version"]
+missing_reason_code = "insufficient_turnover_share"
+optional = false
+
+[[formulas.definitions]]
+id = 8
+code = "sector_turnover_ratio"
+name_zh = "板块自身额比"
+tier = "short_core"
+min_trading_days = 6
+exclude_current_day = true
+required_fields = ["sector_turnover", "taxonomy_version"]
+missing_reason_code = "insufficient_sector_turnover"
+optional = false
+
+[[formulas.definitions]]
+id = 9
+code = "sector_price_volume_matrix"
+name_zh = "量价协同/背离状态矩阵"
+tier = "short_core"
+min_trading_days = 6
+exclude_current_day = false
+required_fields = ["sector_return", "sector_turnover_ratio"]
+missing_reason_code = "unknown_price_volume_state"
+optional = false
+
+[[formulas.definitions]]
+id = 10
+code = "sector_cross_section_rank_streak"
+name_zh = "截面涨幅排名百分位与连涨跌天数"
+tier = "short_core"
+min_trading_days = 2
+exclude_current_day = false
+required_fields = ["sector_return", "cross_section_coverage", "taxonomy_version"]
+missing_reason_code = "insufficient_coverage"
+optional = false
+
+[[formulas.definitions]]
+id = 11
+code = "sector_vol_adjusted_momentum"
+name_zh = "波动率调整相对动量"
+tier = "long_aux"
+min_trading_days = 21
+exclude_current_day = false
+required_fields = ["sector_close", "benchmark_close", "taxonomy_version"]
+missing_reason_code = "insufficient_long_history"
+optional = false
+
+[[formulas.definitions]]
+id = 12
+code = "event_heat_decay_proximity"
+name_zh = "事件热度衰减与未来临近度"
+tier = "event_aux"
+min_trading_days = 1
+exclude_current_day = false
+required_fields = ["event_status", "received_at", "event_date"]
+missing_reason_code = "missing_event_timing"
+optional = false
+
+[[formulas.definitions]]
+id = 13
+code = "event_sector_resonance"
+name_zh = "事件-板块行情共振检验"
+tier = "event_resonance"
+min_trading_days = 2
+exclude_current_day = false
+required_fields = ["received_at", "sector_return", "sector_turnover_ratio", "benchmark_return"]
+missing_reason_code = "pending_window"
+optional = false
+
+[[formulas.definitions]]
+id = 14
+code = "macro_series_period_delta"
+name_zh = "宏观序列期次变化"
+tier = "optional_macro"
+min_trading_days = 2
+exclude_current_day = false
+required_fields = ["macro_series_value", "macro_release_cutoff"]
+missing_reason_code = "not_applicable"
+optional = true
+
+[events_and_archive]
+timezone = "Asia/Shanghai"
+date_precisions = ["exact_day", "date_range", "deadline"]
+single_day_reminder_precisions = ["exact_day"]
+statuses = [
+  "upcoming",
+  "rescheduled",
+  "awaiting_verification",
+  "confirmed",
+  "cancelled",
+  "expired_unverified",
+  "pruned",
+]
+dedup_keys = ["subject", "action", "object", "report_period"]
+reminder_mode = "broadcast_cooldown"
+cooldown_calendar_days = 3
+last_trading_day_fallback = true
+merge_overdue_on_catchup = true
+awaiting_verification_max_trading_days = 5
+cold_archive_preserve_if_referenced = true
+resonance_window_strictly_after_received_at = true
+
+[outbound_policy]
+dimensions = ["source_license", "field_allowlist", "purpose", "recipient"]
+derived_traces_all_upstream_licenses = true
+pre_run_intersection_required = true
+fallback_on_missing_permission = "local_observe_only"
+
+[orchestration]
+roles = ["role1_analyst_llm", "role2_risk_reviewer_llm", "role3_deterministic_editor"]
+two_stage_adjudication = true
+reserve_risk_budget_upfront = true
+max_retries_when_usage_known = 1
+require_finish_reason_stop = true
+preserve_legacy_safe_text = true
+v2_free_text_guard_isolated = true
+
+[brief_layout]
+blocks = [
+  "block_1_market",
+  "block_2_today_events",
+  "block_3_sectors",
+  "block_4_top3_signals",
+  "block_5_upcoming_events",
+]
+unnumbered_headings = true
+hide_empty_today_events = true
+max_today_events = 5
+max_upcoming_events = 5
+deduplicate_landed_from_upcoming = true
+zero_source_leak_hard_blocks = ["url", "domain", "evidence_id", "footnote_tag", "secret"]
+context_aware_attribution_guard = true
+shared_run_id_private_ledger = true
+
+[stop_loss]
+max_candidate_market_sources = 2
+max_new_news_sources = 3
+local_daily_table_fallback_enabled = true
+forbid_current_constituent_backfill = true
+forbid_threshold_overfitting_for_quota = true
+forbid_multi_round_llm_debate = true
