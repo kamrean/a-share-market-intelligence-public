@@ -505,19 +505,25 @@ def _assert_no_restricted_values(prompt_text, benchmarks, api_key, *, turnover=N
                            normalized),
              "restricted_content")
     # Compare entire numeric tokens, including alternative decimal formatting.
-    # Mask structured identifiers rather than excluding adjacent prose punctuation.
-    numeric_text = re.sub(r"news:[a-f0-9]{12}\b|(?:macro:)?(?:CUUR0000SA0|CES0000000001)(?::\d{4}-M\d{2})?"
-                          r"|\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?",
-                          " ", normalized)
+    # Mask structured identifiers only at clear boundaries and never beside adjacent decimals.
+    numeric_text = re.sub(
+        r"(?<![A-Za-z0-9_.])(?<!\d,)(?:news:[a-f0-9]{12}|(?:macro:)?(?:CUUR0000SA0|CES0000000001)(?::\d{4}-M\d{2})?"
+        r"|\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?)"
+        r"(?![A-Za-z0-9_]|\.[0-9]|,[0-9]{3})",
+        " ", normalized)
     raw = {str(row[k]).lstrip("+-") for row in benchmarks for k in _MARKET_FIELDS}
     raw.update(str(amount) for amount in _turnover_values(turnover))
     restricted = {Decimal(token) for token in raw}
     for token in raw | {format(value.normalize(), "f") for value in restricted}:
         _require(not re.search(rf"(?<!\d){re.escape(token)}(?!\d)", numeric_text), "restricted_content")
-    # Also reject equivalent spellings such as grouped decimals and scientific notation.
-    for match in re.finditer(r"(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+)"
-                             r"(?:[eE][+-]?[0-9]+)?", numeric_text):
-        _require(Decimal(match[0].replace(",", "")) not in restricted, "restricted_content")
+    # Also reject equivalent spellings such as grouped decimals, scientific notation,
+    # and restricted decimals immediately following a dotted prefix.
+    for match in re.finditer(
+        r"(?=((?:(?<!\d)(?<!\d,)(?:(?<!\d\.)|(?=[0-9,]+\.[0-9]))(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|(?<!\d)\.[0-9]+)"
+        r"(?:[eE][+-]?[0-9]+)?))",
+        numeric_text,
+    ):
+        _require(Decimal(match[1].replace(",", "")) not in restricted, "restricted_content")
 
 
 def build_outbound_payload(context, *, provider="gemini"):
@@ -558,7 +564,7 @@ def _month_day(value):
     return f"{day.month} 月 {day.day} 日"
 
 
-def _parts12(context):
+def _parts12(context, *, legacy_format=False):
     previous, latest = context["sessions"]
     lines = [f"# A 股每日研究简报 · {latest}", "", "## 一、来源新闻"]
     for category, label in _CATEGORIES.items():
@@ -568,8 +574,9 @@ def _parts12(context):
             lines.append("本期无已核验条目。")
         for r in group:
             url = html.escape(r["item_url"], quote=True).replace("<", "%3C").replace(">", "%3E")
+            suffix = f" [{r['evidence_id']}]" if legacy_format else ""
             lines.append(f"- {_md(r['title'])} · {r['source_id']} · {r['published_at']} · "
-                         f"<{url}> [{r['evidence_id']}]")
+                         f"<{url}>{suffix}")
     for row in context["abandoned_sources"]:
         details = "（HTTP 403）" if row["failure_summary"] == "HTTP 403" else ""
         lines.extend(("", f"{row['source_id']} 已终止采集{details}。"))
@@ -577,16 +584,9 @@ def _parts12(context):
                   f"| 指数 | {previous} 收盘 | {latest} 收盘 | 涨跌点数 | 涨跌幅 |", "|---|---:|---:|---:|---:|"))
     for r in context["benchmarks"]:
         symbol = r["symbol"]
-        ref = f" [{r['evidence_id']}]" if r.get("evidence_id") else ""
+        ref = f" [{r['evidence_id']}]" if legacy_format and r.get("evidence_id") else ""
         lines.append(f"| {INDEX_CHINESE_NAMES[symbol]}（{symbol}）{ref} | {r['previous_close']} | {r['latest_close']} | "
                      f"{r['change_points']} | {r['change_pct']}% |")
-    if all(row["official_comparison"] == "MATCHED" for row in context["benchmarks"]):
-        verification = f"{_month_day(latest)}三项收盘点位已与交易所公布值核对一致"
-    elif context.get("brief_date") is None and latest == "2026-12-04":
-        verification = (f"{_month_day(latest)}三项收盘点位已人工核对与交易所公布值一致"
-                        f"（{_month_day(previous)}为历史抓取记录）")
-    else:
-        verification = f"{_month_day(latest)}三项收盘点位为归档抓取记录（尚未与交易所公布值人工复核）"
     turnover = context.get("turnover")
     gap = "本期缺成交额、行业及成分股贡献与资金流"
     if _turnover_values(turnover):
@@ -599,13 +599,24 @@ def _parts12(context):
         official = turnover["official"]
         if official is not None:
             source = _md(official.get("source_label") or "未提供")
+            ref = f" [{official['evidence_id']}]" if legacy_format else ""
             lines.append(f"- 已附官方成交额：{_md(official['market_scope'])} "
-                         f"{official['value']} {_md(official['unit'])} · 来源：{source} [{official['evidence_id']}]")
-    lines.extend(("", f"说明：{verification}；{gap}（资金流为 null，未接入，绝不填 0）。",
-                  "", "### 美国劳工统计局（BLS）月度数据"))
+                         f"{official['value']} {_md(official['unit'])} · 来源：{source}{ref}")
+    if legacy_format:
+        if all(row["official_comparison"] == "MATCHED" for row in context["benchmarks"]):
+            verification = f"{_month_day(latest)}三项收盘点位已与交易所公布值核对一致"
+        elif context.get("brief_date") is None and latest == "2026-12-04":
+            verification = (f"{_month_day(latest)}三项收盘点位已人工核对与交易所公布值一致"
+                            f"（{_month_day(previous)}为历史抓取记录）")
+        else:
+            verification = f"{_month_day(latest)}三项收盘点位为归档抓取记录（尚未与交易所公布值人工复核）"
+        note = f"说明：{verification}；{gap}（资金流为 null，未接入，绝不填 0）。"
+    else:
+        note = f"说明：{gap}（资金流为 null，未接入，绝不填 0）。"
+    lines.extend(("", note, "", "### 美国劳工统计局（BLS）月度数据"))
     for r in context["macro"]:
-        lines.append(f"- {r['label_zh']}〔{r['series_id']}〕：{r['year']} {r['period_name']} = {r['value']} "
-                     f"[{r['evidence_id']}]")
+        ref = f" [{r['evidence_id']}]" if legacy_format else ""
+        lines.append(f"- {r['label_zh']}〔{r['series_id']}〕：{r['year']} {r['period_name']} = {r['value']}{ref}")
     markdown = "\n".join(lines) + "\n"
     _require(not any(text in markdown for text in _BOILERPLATE), "restricted_content")
     return markdown
@@ -656,16 +667,18 @@ def _refs(row):
     return " ".join(f"[{ref}]" for ref in row["evidence_ids"])
 
 
-def _part3(payload):
+def _part3(payload, *, legacy_format=False):
     lines = ["## 三、模型研究分析、反方质疑与观察清单"]
     for row in payload["analysis_items"]:
+        refs = f" {_refs(row)}" if legacy_format else ""
         lines.extend(("", f"### {_KINDS[row['kind']]} · {_md(row['title'])}",
-                      f"{_md(row['statement'])} {_refs(row)}", "",
+                      f"{_md(row['statement'])}{refs}", "",
                       f"- 反方质疑：{_md(row['counterargument'])}", f"- 失效条件：{_md(row['invalidation'])}"))
     lines.extend(("", "### 证据边界", *("- " + _md(bound) for bound in payload["evidence_bounds"]),
                   "", "### 观察清单"))
     for row in payload["watchlist"]:
-        lines.append(f"- {_md(row['topic'])}：{_md(row['check'])} {_refs(row)}")
+        refs = f" {_refs(row)}" if legacy_format else ""
+        lines.append(f"- {_md(row['topic'])}：{_md(row['check'])}{refs}")
     return "\n".join([*lines, "", "本简报仅供研究参考，不构成投资建议。", ""])
 
 
@@ -914,7 +927,7 @@ def _publish(files, documents):
         rollback.pop_all()
 
 
-def _documents(context, part3, model, mode, provider="gemini"):
+def _documents(context, part3, model, mode, provider="gemini", *, legacy_format=False):
     inputs = dict(as_of=context["as_of"], model=model, transport_mode=mode,
                   local_brief_sha256=context["local_brief_sha256"])
     if provider == "deepseek":
@@ -928,7 +941,7 @@ def _documents(context, part3, model, mode, provider="gemini"):
                       part2=part2 | {"bls_macro": context["macro"]}, part3=part3)
     evaluation = dict(inputs, claims=[dict(claim, human_verdict="PENDING", verdict_note="")
                                       for claim in part3["analysis_items"]])
-    markdown = _parts12(context) + "\n" + _part3(part3)
+    markdown = _parts12(context, legacy_format=legacy_format) + "\n" + _part3(part3, legacy_format=legacy_format)
     if provider == "deepseek":
         # Correction roots use the Markdown digest, even when both models produce identical prose.
         markdown += f"\n第三部分模型：DeepSeek（{_md(model)}）。\n"
@@ -1182,12 +1195,16 @@ def _root_record(document, markdown, identity):
         # before trusting any citation and pin all remaining metadata in the ledger.
         generated = _documents(context, document["part3"], document["model"], mode, provider)
         rendered = generated["out_md"]
-        if (rendered.encode() != markdown and "brief_date" not in document and report_date == "2026-12-04"
-                and all(r["official_comparison"] == "MATCHED" for r in part2["benchmarks"])):
-            # Before dated briefs, PR #26 always rendered this historical manual check.
-            historical = (f"{_month_day(report_date)}三项收盘点位已人工核对与交易所公布值一致"
-                          f"（{_month_day(part2['sessions'][0])}为历史抓取记录）")
-            rendered = rendered.replace(f"{_month_day(report_date)}三项收盘点位已与交易所公布值核对一致", historical, 1)
+        if rendered.encode() != markdown:
+            # Preserve strict byte verification for earlier PR #26-#28 briefs containing inline IDs and verification notes.
+            rendered = _documents(context, document["part3"], document["model"], mode, provider,
+                                  legacy_format=True)["out_md"]
+            if (rendered.encode() != markdown and "brief_date" not in document and report_date == "2026-12-04"
+                    and all(r["official_comparison"] == "MATCHED" for r in part2["benchmarks"])):
+                # Before dated briefs, PR #26 always rendered this historical manual check.
+                historical = (f"{_month_day(report_date)}三项收盘点位已人工核对与交易所公布值一致"
+                              f"（{_month_day(part2['sessions'][0])}为历史抓取记录）")
+                rendered = rendered.replace(f"{_month_day(report_date)}三项收盘点位已与交易所公布值核对一致", historical, 1)
         _require(rendered.encode() == markdown and
                  _decode(generated["out_json"]) == {k: v for k, v in document.items() if k != "report_id"} and
                  document.get("report_id", identity) == identity, "invalid_root_brief")
