@@ -35,8 +35,7 @@ LABELS = (
     "美国城市全体消费者物价指数（CPI-U，全项目，未季调，1982–84=100）",
     "美国非农就业总人数（季调，千人）",
 )
-DISCLOSURE = ("说明：12 月 4 日三项收盘点位已人工核对与交易所公布值一致（12 月 3 日为历史抓取记录）；"
-              "本期缺成交额、行业及成分股贡献与资金流（资金流为 null，未接入，绝不填 0）。")
+DISCLOSURE = "说明：本期缺成交额、行业及成分股贡献与资金流（资金流为 null，未接入，绝不填 0）。"
 
 
 class IsolatedEnv(dict):
@@ -289,26 +288,30 @@ class GeminiBriefTests(unittest.TestCase):
         with patch.object(gemini, "_observation", side_effect=AssertionError("historical receipt")):
             preview = gemini.preview_gemini_brief(**options)
             self.assertEqual("2026-12-08", preview["outbound_payload"]["report_date"])
-            expected = "12 月 8 日三项收盘点位为归档抓取记录（尚未与交易所公布值人工复核）"
             partial = gemini.render_private_parts12_preview(**options)
-            self.assertIn(expected, partial)
-            self.assertIn("本期缺成交额、行业及成分股贡献与资金流", partial)
-            for boilerplate in ("已人工核对", *gemini._BOILERPLATE):
+            self.assertIn(DISCLOSURE, partial)
+            for boilerplate in ("已人工核对", "归档抓取记录", "已与交易所公布值核对一致",
+                                "[news:", "[macro:", "[index:", *gemini._BOILERPLATE):
                 self.assertNotIn(boilerplate, partial)
             result = gemini.run_gemini_brief(**options, transport=self.transport())
             self.assertEqual(("BRIEF_READY", "offline_test"), (result["status"], result["transport_mode"]))
-        self.assertIn(partial, self.paths["out_md"].read_text(encoding="utf8"))
+        markdown = self.paths["out_md"].read_text(encoding="utf8")
+        self.assertIn(partial, markdown)
+        for hidden in ("[news:", "[macro:", "[index:"):
+            self.assertNotIn(hidden, markdown)
         self.assertEqual(original, {p: p.read_bytes() for p in files})
         for key in ("out_json", "out_eval"):
             self.assertEqual(self.sha, json.loads(self.paths[key].read_bytes())["local_brief_sha256"])
+        self.assertEqual([self.evidence_id], json.loads(self.paths["out_eval"].read_bytes())["claims"][0]["evidence_ids"])
         [call] = self.read_calls()
         self.assertEqual("daily-gemini-2026-12-08-v1:" + gemini.DEFAULT_MODEL, call["task_key"])
 
     def test_dated_matched_claim_requires_all_three_db_verified_benchmarks(self):
         options = self.dated_fixture(comparison="MATCHED")
         markdown = gemini.render_private_parts12_preview(**options)
-        self.assertIn("12 月 8 日三项收盘点位已与交易所公布值核对一致", markdown)
-        self.assertNotIn("已人工核对", markdown)
+        for boilerplate in ("已与交易所公布值核对一致", "已人工核对", "归档抓取记录", "[index:"):
+            self.assertNotIn(boilerplate, markdown)
+        self.assertIn(DISCLOSURE, markdown)
         self.update_db("indices_db", "UPDATE index_daily_bars SET official_comparison='NOT_COMPARED' WHERE symbol=?",
                        (indices.REQUIRED_SYMBOLS[0],))
         with self.assertRaises(Invalid):
@@ -346,8 +349,9 @@ class GeminiBriefTests(unittest.TestCase):
         receipt["local_brief_sha256"] = hashlib.sha256(markdown.encode()).hexdigest()
         self.paths["receipt_json"].write_bytes(wire_bytes(receipt))
         markdown = gemini.render_private_parts12_preview(**options)
-        for value in (*amounts.values(), *official.values()):
+        for value in (*amounts.values(), official["market_scope"], official["value"], official["unit"]):
             self.assertIn(value, markdown)
+        self.assertNotIn(official["evidence_id"], markdown)
 
     def test_dated_report_cannot_be_relabelled_with_another_trading_date(self):
         self.dated_fixture()
@@ -391,8 +395,10 @@ class GeminiBriefTests(unittest.TestCase):
         for symbol, value in amounts.items():
             if value is not None:
                 self.assertTrue(any(symbol in line and value in line for line in partial.splitlines()))
-        for value in (*official.values(), "单位", "本期缺行业及成分股贡献与资金流"):
+        for value in (official["market_scope"], official["value"], official["unit"], "单位",
+                      "本期缺行业及成分股贡献与资金流"):
             self.assertIn(value, partial)
+        self.assertNotIn(official["evidence_id"], partial)
         self.assertNotIn("本期缺成交额", partial)
         self.assertNotIn("1476331.27", partial)
         transport = self.transport()
@@ -400,8 +406,11 @@ class GeminiBriefTests(unittest.TestCase):
         run = gemini.run_gemini_brief(**options, transport=transport)
         markdown = self.paths["out_md"].read_text(encoding="utf8")
         self.assertIn(partial, markdown)
-        self.assertIn("已附官方成交额：沪深两市 249681357.24 亿元 · 来源：合成交易所统计 [operator:turnover-20261208]", markdown)
+        self.assertIn("已附官方成交额：沪深两市 249681357.24 亿元 · 来源：合成交易所统计", markdown)
+        self.assertNotIn("[" + official["evidence_id"] + "]", markdown)
         self.assertNotIn("人工核验的官方成交额", markdown)
+        self.assertEqual(self.input_doc["part2"]["turnover"]["official"],
+                         json.loads(self.paths["out_json"].read_bytes())["part2"]["turnover"]["official"])
         public_text = wire_bytes([preview, run]) + transport.call_args.args[0]["body"]
         for value in [v for v in amounts.values() if v is not None] + [official["value"]]:
             self.assertNotIn(value.encode(), public_text)
@@ -508,7 +517,8 @@ class GeminiBriefTests(unittest.TestCase):
                 self.assertIn(str(row[field]), md)
         self.assertNotIn("[cninfo_disclosure]", md)
         for phrase in ("api.369.top", "NOT_COMPARED", "供应商归档收盘值", "冻结稿未附行情原始链接",
-                       "provider archive close, not compared against official exchange publisher"):
+                       "provider archive close, not compared against official exchange publisher",
+                       "已人工核对", "归档抓取记录", "已与交易所公布值核对一致", "[news:", "[macro:", "[index:"):
             self.assertNotIn(phrase, md)
         self.assertEqual(1, md.count(DISCLOSURE))
         for field in ("budget_db", "out_md", "out_json", "out_eval"):
@@ -547,8 +557,10 @@ class GeminiBriefTests(unittest.TestCase):
         self.assertEqual(original, {key: self.paths[key].read_bytes() for key in original})
         md = self.paths["out_md"].read_text(encoding="utf-8")
         for text in ("## 一、来源新闻", "## 二、A 股指数表现与美国宏观锚点", "## 三、模型研究分析、反方质疑与观察清单",
-                     "事实", "分析", "假设", "反方", "失效", "观察清单", "[" + self.evidence_id + "]"):
+                     "事实", "分析", "假设", "反方", "失效", "观察清单"):
             self.assertIn(text, md)
+        for hidden in ("[" + self.evidence_id + "]", "[news:", "[macro:", "[index:", "已人工核对"):
+            self.assertNotIn(hidden, md)
         output = json.loads(self.paths["out_json"].read_bytes())
         for row in output["part2"]["benchmarks"]:
             self.assertEqual("NOT_COMPARED", row["official_comparison"])
@@ -1642,6 +1654,101 @@ class GeminiBriefTests(unittest.TestCase):
                                  ("status", "input_tokens", "output_tokens", "total_tokens")))
             self.assertFalse(list(self.paths["out_md"].parent.glob("*deepseek*")))
             transport.assert_called_once()
+
+    def test_outbound_scan_detects_dotted_prefixes_and_adjacent_embedded_ids(self):
+        restricted = PRICE_PAIRS[0][1]
+        scientific = f"{Decimal(restricted):.6e}"
+        benchmarks = json.loads(self.paths["brief_json"].read_bytes())["part2"]["benchmarks"]
+        blocked_samples = [
+            f"prefix.{restricted}0",
+            f"v1.{restricted}0",
+            f"prefix.{scientific}",
+            f"v1.{scientific}",
+            f"abc,{restricted}0",
+            f"text news:abcdefab{restricted}0 end",
+            f"text news:abcdefab{restricted} end",
+            f"prefixnews:abcdef012345.{restricted}0",
+            f"{restricted}news:abcdef012345",
+            f"macro:CUUR0000SA0:2026-M10.{restricted}0",
+            f"2026-12-04.{restricted}0",
+        ]
+        for sample in blocked_samples:
+            with self.subTest(sample=sample), self.assertRaisesRegex(Invalid, "restricted_content"):
+                gemini._assert_no_restricted_values(sample, benchmarks, None)
+        context = gemini.load_verified_brief_context(**self.options())
+        for title_sample in (f"公告 v1.{restricted}0", f"说明 prefix.{scientific}",
+                             f"摘要 news:abcdefab{restricted}0"):
+            mutated = deepcopy(context)
+            mutated["news"][0]["title"] = title_sample
+            with self.subTest(title=title_sample), self.assertRaisesRegex(Invalid, "restricted_content"):
+                gemini.build_outbound_payload(mutated)
+        allowed_sample = json.dumps(
+            {"evidence_id": f"news:abcdefab{restricted.split('.')[0]}", "title": "公司于2026-12-04发布公告"},
+            ensure_ascii=False,
+        )
+        gemini._assert_no_restricted_values(allowed_sample, benchmarks, None)
+
+    def test_legacy_and_clean_brief_registration_enforce_exact_bytes_and_reject_tampering(self):
+        def verify_pair(out_json_path, out_md_path, *, ledger_name):
+            ledger = self.root / ledger_name
+            record = gemini.register_brief(out_json_path, ledger_path=ledger)
+            self.assertEqual(hashlib.sha256(out_md_path.read_bytes()).hexdigest(), record["report_id"])
+            original = out_md_path.read_bytes()
+            tampered_candidates = [original + b"\n", original.replace("本简报仅供研究参考".encode(), "本简报供研究参考".encode(), 1)]
+            if b"[news:" in original:
+                tampered_candidates.append(original.replace(b" [" + self.evidence_id.encode() + b"]", b"", 1))
+            if "说明：".encode() in original:
+                tampered_candidates.append(original.replace("说明：".encode(), "备注：".encode(), 1))
+            for mutated in tampered_candidates:
+                out_md_path.write_bytes(mutated)
+                with self.assertRaisesRegex(Invalid, "invalid_root_brief"):
+                    gemini.register_brief(out_json_path, ledger_path=self.root / ("bad-" + ledger_name))
+            out_md_path.write_bytes(original)
+
+        for provider in ("gemini", "deepseek"):
+            self.write_fixture()
+            context = gemini.load_verified_brief_context(**self.options())
+            model = gemini.DEFAULT_DEEPSEEK_MODEL if provider == "deepseek" else gemini.DEFAULT_MODEL
+            for legacy in (False, True):
+                docs = gemini._documents(context, self.answer, model, "offline_test", provider, legacy_format=legacy)
+                stem = f"frozen-{provider}-{'legacy' if legacy else 'clean'}"
+                json_path = self.root / f"{stem}.json"
+                md_path = self.root / f"{stem}.md"
+                json_path.write_bytes(docs["out_json"].encode())
+                md_path.write_bytes(docs["out_md"].encode())
+                if not legacy:
+                    for tag in ("[news:", "[macro:", "[index:", "已人工核对", "归档抓取记录", "已与交易所公布值核对一致"):
+                        self.assertNotIn(tag, docs["out_md"])
+                verify_pair(json_path, md_path, ledger_name=f"{stem}.sqlite3")
+
+        # Historical PR #26 frozen Dec-4 brief with manual-comparison disclosure still verifies cleanly.
+        self.write_fixture(comparison="MATCHED")
+        context = gemini.load_verified_brief_context(**self.options())
+        docs = gemini._documents(context, self.answer, gemini.DEFAULT_MODEL, "offline_test", "gemini", legacy_format=True)
+        hist_json = self.root / "historical-dec4.json"
+        hist_md = self.root / "historical-dec4.md"
+        hist_json.write_bytes(docs["out_json"].encode())
+        hist_md.write_bytes(docs["out_md"].encode())
+        verify_pair(hist_json, hist_md, ledger_name="historical-dec4.sqlite3")
+        pr26_md = docs["out_md"].replace(
+            "12 月 4 日三项收盘点位已与交易所公布值核对一致",
+            "12 月 4 日三项收盘点位已人工核对与交易所公布值一致（12 月 3 日为历史抓取记录）",
+            1,
+        )
+        hist_md.write_bytes(pr26_md.encode())
+        verify_pair(hist_json, hist_md, ledger_name="historical-pr26.sqlite3")
+
+        # Legacy dated brief with turnover & inline [operator:...] ID also verifies cleanly.
+        official = dict(market_scope="沪深两市", value="817253.90", unit="亿元", evidence_id="operator:turnover")
+        options = self.dated_fixture(turnover=dict(provider_amounts={"000001.SH": "371921.74"}, official=official))
+        dated_ctx = gemini.load_verified_brief_context(**options)
+        dated_docs = gemini._documents(dated_ctx, self.answer, gemini.DEFAULT_DEEPSEEK_MODEL, "offline_test",
+                                      "deepseek", legacy_format=True)
+        dated_json = self.root / "dated-legacy.json"
+        dated_md = self.root / "dated-legacy.md"
+        dated_json.write_bytes(dated_docs["out_json"].encode())
+        dated_md.write_bytes(dated_docs["out_md"].encode())
+        verify_pair(dated_json, dated_md, ledger_name="dated-legacy.sqlite3")
 
 
 if __name__ == "__main__":
