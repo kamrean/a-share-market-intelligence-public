@@ -1,64 +1,105 @@
-# Project Work Rules
+# Project Work Rules (V2 Charter)
 
-## Permanent Project North Star, Boundaries & Milestones
+## Active Blueprint, Dynamic State & Contracts
 
 Before planning or proposing any work package, always read
-`project-state/DELIVERY_STATUS.md` for the current stage goal, active blockers,
-deferred items, real run evidence, and abandoned routes. Do not duplicate
-dynamic stage state here.
+`project-state/DELIVERY_STATUS.md` for dynamic stage status, active blockers,
+real run evidence, P2 backlog, and closed routes. Do not duplicate dynamic
+stage state here.
 
-- **MVP Target (North Star)**: Run the complete local research pipeline
-  end-to-end over verified market daily bars and primary news with a real LLM,
-  producing a concise, accurate, template-compliant Chinese A-share research
-  daily brief with grounded analytical review. Once minor MVP polish items are
-  closed, advance to the post-MVP blueprint upgrade covering overall review
-  logic, data depth, and output redesign.
-- **Permanent Non-Goals**: Never build brokerage integration, order placement,
-  position sizing, portfolio control, executable trade signals, or automated
-  trading. Unattended **VPS deployment** and **Telegram phone delivery** are
-  permanently removed from this project's target and blueprint (user decision,
-  `2026-12-07`). Do not build extra governance management systems, custom
-  state machines, or heavy automation frameworks beyond lightweight Markdown
-  records and existing tests.
-- **Red Line 1 (Evidence Integrity)**: Every verifiable substantive factual
-  claim must bind to valid, legal, traceable evidence IDs in the structured
-  private artifacts (while human-facing rendered Markdown briefs follow the
-  user's clean display template without raw inline ID clutter once cleaned up).
-  Referencing still-valid historical evidence across days is permitted. Clearly
-  distinguish facts, analysis, and hypotheses; never present unproven causality
-  as fact. Data without official comparison (such as `NOT_COMPARED`) is not
-  treated as erroneous by default, but its status must remain honest in
-  structured receipts. Never fabricate, zero-fill, or present synthetic
-  fixtures as live observations.
-- **Red Line 2 (Authorization & Safety)**: Never bypass data-use rights,
-  read-only non-trading boundaries, or security controls. Keep API keys,
-  restricted raw source payloads, and raw provider price levels strictly in
-  local environment variables and private stores outside Git; never commit them
-  to Git, logs, or public receipts, or send unauthorized payloads to external
-  models.
-- **Red Line 3 (Honest Acceptance & Dual-Track Progress)**: Never mark offline
-  tests, synthetic fixtures, or controlled drills as live-run completion. Track
-  engineering progress (PRs/tests) separately from the real business milestones
-  below; every merged PR must state which real milestone it advanced (or why it
-  was still necessary if none advanced).
+- **Active Blueprint**: `BLUEPRINT_V2.md` (`BLUEPRINT.md` is frozen v1 historical
+  reference only, closed out in PR #29 at `2274cf8`).
+- **Frozen V2 Stage 0 Contracts**: `contracts/v2_sector_taxonomy.toml`,
+  `contracts/v2_global_contract.toml`, and `market_intelligence/v2_contracts.py`.
+- **V2 North Star & Final Target**: Deliver a local, read-only, single-command
+  post-close Chinese A-share research pipeline that emits a zero-source-noise
+  minimal 5-block daily brief (`block_1_market`, `block_2_today_events` [omitted
+  when no severe event occurs], `block_3_sectors`, `block_4_top3_signals`,
+  `block_5_upcoming_events`) grounded in verified daily/sector volume-price
+  data, dual-timeline event & 3-day cooldown reminder tracking, 14 deterministic
+  financial formulas, and lightweight 3-role Multi-Agent review (`2 isolated
+  LLMs + 1 deterministic editor/guard`).
 
-### Real Business Milestone Definitions
+## Official Core Product Feature (`personal_graded_signals_allowed = true`)
 
-1. **M1**: Obtain lawful, verifiable real A-share core data (benchmarks and
-   primary news), explicitly distinguishing interface connectivity,
-   `LIVE_FETCHED`, accuracy verification (`LIVE_VERIFIED`), and user acceptance.
-2. **M2 (Core MVP Acceptance)**: Run the complete local real-data + real-model
-   pipeline and produce a locally rendered, accurate, template-compliant A-share
-   research daily brief grounded in daily market data and primary news, passing
-   human verification with recorded evaluation samples.
-3. **M3 (Deferred to Post-MVP Upgrade)**: Systematic error handling and linked
-   corrections (`supersedes`) on real briefs; explicitly deferred by user
-   decision (`2026-12-07`) until the post-MVP blueprint upgrade.
-4. **Post-MVP Blueprint Upgrade**: After closing minor MVP formatting and
-   correctness polish items, redesign the overall review/verification logic,
-   data coverage, and report output architecture.
+- **Graded Self-Use Trading Signals (`L1`–`L5`)**: Personal graded sector
+  buy/sell/observe direction signals (`L1 Strong Buy Reference`, `L2 Buy
+  Reference`, `L3 Observe [default/failsafe]`, `L4 Sell / Avoid Reference`,
+  `L5 Strong Sell / Strict Avoid Reference`) are an official project feature.
+- **Dual-Evidence & Observation Failsafe**: Directional signals (`L1`/`L2` or
+  `L4`/`L5`) require deterministic formula + verified event **dual-evidence
+  alignment**. Multiple transformations of the same price-volume input count as
+  only one algorithmic dimension; future scheduled reminders never count as
+  realized evidence. Single-dimension strength (e.g., power sector top-1 gain
+  without both formula and event support) is hard-locked to `L3 Observe`.
+- **Direction & Scope Discipline**: Pre-LLM deterministic logic computes
+  `max_allowed_level`; post-LLM adjudication enforces the fixed 5-step rule.
+  Downgrades move strictly toward `L3` and never flip buy/sell direction.
+  `L4`/`L5` explicitly represent reduce/exit reference for holders and strict
+  no-bottom-fishing avoidance for non-holders (never short-selling instructions).
+  Sector-level signals must never auto-map to individual constituent stocks.
 
-## Historical P4FIRSTDATA Package (Closed)
+## Permanent Non-Goals & Governance Model
+
+- **Permanent Non-Goals**: Never build brokerage integration, automated order
+  placement/execution, automated position sizing or portfolio control, public/paid
+  advisory services, unattended **VPS deployment**, **Telegram delivery**, or
+  foreign **KOSPI / SP500** benchmark tracking.
+- **Minimal Governance & Lightweight Orchestration**: Never build heavy generic
+  governance management systems, custom state machines, or heavy multi-agent
+  frameworks. Govern V2 using contract scope lock + fixed-order Python pipeline
+  + independent review + offline dual-OS CI (`ubuntu-24.04`, `windows-2022`) +
+  human merge (`main` remains protected; never auto-merge or force-push).
+
+## V2 Operating Red Lines
+
+- **Red Line 1 (Zero-Source Brief + 100% Private Provenance + Active Pruning / Cold Archive)**:
+  Human-facing 5-block Markdown (unnumbered section headings, zero skipped
+  numbers when `block_2` is hidden) must hide all source names, domains, raw
+  URLs, footnote tags, and internal evidence IDs via context-aware attribution
+  guarding (blocking source attribution without false-blocking normal financial
+  subjects such as Fed or HKEX policy events). Private SQLite and local JSON
+  ledgers share the same `run_id` and preserve 100% full provenance, intermediate
+  formula values, and two-role adjudication records. Events exceeding 5 trading
+  days past `event_date` without confirmation transition to
+  `expired_unverified`; expired low-impact events are pruned from active pending
+  and brief pools while historical decision evidence stays indexed in the cold
+  archive.
+- **Red Line 2 (Four-Dimensional Outbound Allowlist & Secrets Discipline)**:
+  Every field sent to external models must pass `source_license ×
+  field_allowlist × purpose × recipient` (derived indicators trace all upstream
+  input licenses). Intersect required role fields with the 4D allowlist before
+  calling any LLM and fall back cleanly to local `L3 Observe` on missing
+  permission. Never commit API keys, restricted market datasets, raw provider
+  price levels, or host machine paths to Git or logs.
+- **Red Line 3 (Honest Dual-Track Acceptance & V1 MVP Isolation)**: Never treat
+  offline unit tests, synthetic fixtures, or historical replays as live business
+  acceptance. Never modify legacy `research.safe_text` or break V1 MVP tests
+  and strict byte-for-byte legacy brief verification (`_root_record`,
+  `tests/product/test_p3.py`, `tests/product/test_gemini_brief.py`). Real
+  network fetches and live LLM calls remain gated behind explicit non-CI
+  authorization (`--allow-network`).
+
+### V2 Stage Milestones (`V2-S0` to `V2-S6`)
+
+1. **V2-S0**: Rewrite `AGENTS.md`, freeze `BLUEPRINT_V2.md`, `contracts/v2_sector_taxonomy.toml`, `contracts/v2_global_contract.toml`, and validator `market_intelligence/v2_contracts.py` (decoupling S1 and S2).
+2. **V2-S1**: Complete daily market turnover/volume + unified-taxonomy sector gains & turnover (up to 2 candidate online adapters plus unified-contract local daily table fallback).
+3. **V2-S2**: Onboard 2–3 high-timeliness news sources + dual-timeline event ledger (`raw_time_span`, `published_at`, `received_at`, `event_date`) + 3-calendar-day broadcast cooldown reminders + active pruning & cold archive.
+4. **V2-S3**: Implement 14 deterministic financial formulas with short/long-window decoupling and pre-LLM `max_allowed_level` dual-evidence gating.
+5. **V2-S4**: Implement 4D outbound intersection + 2 isolated LLM roles (Analyst & Risk/Devil's-Advocate) + post-LLM deterministic adjudicator + isolated V2 free-text guard + upfront risk budget reservation.
+6. **V2-S5**: Implement Role 3 deterministic minimal 5-block template + context-aware zero-source outbound guard + single-transaction dual write (`run_id`) & reminder ack writeback.
+7. **V2-S6**: Complete end-to-end offline negative matrix, frozen-threshold consecutive post-close A-share live runs, T+1/T+3/T+5 forward tracking, and user sign-off V2 closeout.
+
+---
+
+## Historical V1 / P4 Archive (Closed, Read-Only Reference — Grants No V2 Runtime Authority)
+
+The v1 MVP scope (`BLUEPRINT.md`, milestones M1–M2 accepted and closed out in
+PR #29 `2274cf8`; former M3 deferred into V2; VPS/Telegram permanently removed)
+and all historical `P4*` packages preserved below are strictly read-only
+historical evidence and grant no current V2 runtime permissions or locks.
+
+### Historical P4FIRSTDATA Package (Closed)
 
 P4FIRSTDATA executed its operator-authorized nine-request live capture at
 `c71089a65f099ae9c8a2e54409f8e064727b77e8`. The sanitized receipt is
@@ -69,7 +110,7 @@ with PR #24 (`1dc6ecb`) retired the per-package `tools/governance_contract.py`
 script in favor of PR #24's lightweight CI workflow.
 `market_intelligence/daily_live.py` fails closed against live re-dispatch.
 
-## Historical P4LIVENEWS Six-Source Live Primary News Probe (Merged)
+### Historical P4LIVENEWS Six-Source Live Primary News Probe (Merged)
 
 Start from human-merged PR #22 (`ae53521b9273d1bd74f8b17dd2730470b324820d`)
 on `stage6-live-news-probe`. Read Blueprint v1 (`BLUEPRINT.md`),
@@ -103,7 +144,7 @@ stay 0/3. After all six outcomes are recorded, require independent final Release
 Checker `LOCAL_READY_FOR_PR`, exact-head Ubuntu and Windows offline CI, and human
 merge.
 
-## Historical P4MULTI Multi-Source Primary News Matrix (Merged)
+### Historical P4MULTI Multi-Source Primary News Matrix (Merged)
 
 Start from human-merged PR #21 (`134db7f`). Read `START_CONSTRUCTION_PROMPT.md`
 and the frozen P4MULTI contract. Use authored RSS/JSON payloads and external
@@ -115,17 +156,17 @@ access, model calls, Telegram, scheduled runs, trading and VPS remain closed.
 The validated snapshot requires independent review, separate release checking,
 exact-head CI and human merge.
 
-## Historical P4NEWS Primary News Daily Brief (Merged)
+### Historical P4NEWS Primary News Daily Brief (Merged)
 
 Preserve the P4NEWS contract, `primary_news_brief.py` implementation and
 historical receipts. All prior source allowances remain closed.
 
-## Historical P4IDX 369 Three-Index Daily Brief Evidence (Merged)
+### Historical P4IDX 369 Three-Index Daily Brief Evidence (Merged)
 
 Preserve the P4IDX contract, three-index implementation and historical receipts.
 All prior source allowances are closed.
 
-## Historical P4KEY Source Candidate (Merged)
+### Historical P4KEY Source Candidate (Merged)
 
 Read START_CONSTRUCTION_PROMPT.md and the named P4KEY contract. Zero-cost
 registration/key eligibility does not open runtime. This package is offline:
@@ -133,20 +174,20 @@ no account access, key handling, live transport, real payload retention or
 reuse of prior allowances. Preserve historical files and exact-head review,
 release and CI evidence. Human merge only.
 
-## Historical P4FED Package (Closed)
+### Historical P4FED Package (Closed)
 
 Preserve the P4FED contract, core profile and historical receipts. The only
 former network action was a separately reviewed, fixed one-use Board RSS
 check. No historical allowance can be re-used. Do not read secrets or
 enable general collection, model, Telegram, scheduled runs, trading or VPS.
 
-## Historical P4CORE Package (Merged)
+### Historical P4CORE Package (Merged)
 
 The P4CORE contract is historical evidence. All prior
 network gates remain closed. The core profile is offline and does not grant
 any provider or runtime permission. Preserve all historical evidence.
 
-## Historical P4MVP Package (Merged)
+### Historical P4MVP Package (Merged)
 
 Use START_CONSTRUCTION_PROMPT.md and contracts/p4mvp_offline_readiness.toml.
 Older entries are historical, not runtime authority. All source/network gates
@@ -154,7 +195,7 @@ remain closed. This package reuses the repository's automated scope, validation,
 review receipts and protected CI, with native Codex subagents for disjoint
 Builder slices and independent review/release. No new consumer rights.
 
-## Historical P4T Construction Entry (Closed)
+### Historical P4T Construction Entry (Closed)
 
 The former P4T package below is preserved for context only; its runtime gate is closed.
 Read START_CONSTRUCTION_PROMPT.md, BLUEPRINT.md, project-state/state.json,
@@ -174,7 +215,7 @@ Never treat the unpublished diagnostic checkpoints as human-merged dependencies.
 Only named result receipts may be appended after snapshot approval. Stop on
 unexpected changes, failed gates or unknown scope. Human merge is mandatory.
 
-## Historical Explicit Operator Supplement (Closed)
+### Historical Explicit Operator Supplement (Closed)
 
 The user reauthorized exactly one final connection diagnostic on2026-11-19.
 For this operation only, read operations/p4d-final-connection/contract.json.

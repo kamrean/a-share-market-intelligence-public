@@ -1,0 +1,195 @@
+# Market Intelligence V2 Standard Sector Taxonomy & Benchmark Contract
+# Pre-frozen in Stage 0 to decouple Stage 1 (Market) and Stage 2 (News/Events).
+
+schema_version = 1
+taxonomy_version = "a_share_sw_l1_v2026_01"
+effective_from = "2026-12-07"
+cross_version_backfill_forbidden = true
+unmapped_sector_action = "reject_or_unclassified"
+canonical_amount_unit = "CNY"
+canonical_volume_unit = "SHARES"
+forbid_volume_as_amount_fallback = true
+
+[benchmarks]
+required_codes = ["000001.SH", "399001.SZ", "399006.SZ"]
+default_market_code = "000001.SH"
+style_spread_pair = ["399006.SZ", "000001.SH"]
+excluded_foreign_benchmarks = ["KOSPI", "SP500"]
+
+[[benchmarks.definitions]]
+code = "000001.SH"
+name_zh = "上证指数"
+exchange = "SSE"
+timezone = "Asia/Shanghai"
+market_default = true
+
+[[benchmarks.definitions]]
+code = "399001.SZ"
+name_zh = "深证成指"
+exchange = "SZSE"
+timezone = "Asia/Shanghai"
+market_default = false
+
+[[benchmarks.definitions]]
+code = "399006.SZ"
+name_zh = "创业板指"
+exchange = "SZSE"
+timezone = "Asia/Shanghai"
+market_default = false
+
+# 31 Shenwan Level-1 Industries (unique codes, names, and conflict-free aliases)
+
+[[sectors]]
+sector_code = "SW_AGRI"
+name_zh = "农林牧渔"
+aliases = ["农业", "养殖业", "种植业", "林业", "渔业", "畜牧业"]
+
+[[sectors]]
+sector_code = "SW_CHEM"
+name_zh = "基础化工"
+aliases = ["化工", "化学原料", "化学制品", "化纤", "农化"]
+
+[[sectors]]
+sector_code = "SW_STEEL"
+name_zh = "钢铁"
+aliases = ["普钢", "特钢", "钢铁行业"]
+
+[[sectors]]
+sector_code = "SW_METALS"
+name_zh = "有色金属"
+aliases = ["有色", "贵金属", "工业金属", "小金属", "能源金属", "稀土"]
+
+[[sectors]]
+sector_code = "SW_ELECTRONICS"
+name_zh = "电子"
+aliases = ["半导体", "芯片", "集成电路", "消费电子", "光学光电子", "电子元件"]
+
+[[sectors]]
+sector_code = "SW_AUTO"
+name_zh = "汽车"
+aliases = ["整车", "新能源车", "汽车零部件", "汽车服务"]
+
+[[sectors]]
+sector_code = "SW_APPLIANCES"
+name_zh = "家用电器"
+aliases = ["家电", "白色家电", "黑色家电", "小家电"]
+
+[[sectors]]
+sector_code = "SW_FOOD_BEV"
+name_zh = "食品饮料"
+aliases = ["白酒", "饮料", "食品", "调味品", "乳业"]
+
+[[sectors]]
+sector_code = "SW_TEXTILE"
+name_zh = "纺织服饰"
+aliases = ["纺织制造", "服装家纺", "纺织服装"]
+
+[[sectors]]
+sector_code = "SW_LIGHT_MFG"
+name_zh = "轻工制造"
+aliases = ["造纸", "包装印刷", "家居用品", "文娱用品"]
+
+[[sectors]]
+sector_code = "SW_PHARMA"
+name_zh = "医药生物"
+aliases = ["医药", "创新药", "中药", "医疗器械", "生物制品", "CXO"]
+
+[[sectors]]
+sector_code = "SW_UTILITIES"
+name_zh = "公用事业"
+aliases = ["电力", "发电", "火电", "水电", "核电", "燃气", "供热"]
+
+[[sectors]]
+sector_code = "SW_TRANSPORT"
+name_zh = "交通运输"
+aliases = ["交运", "航运", "港口", "航空机场", "物流", "铁路公路"]
+
+[[sectors]]
+sector_code = "SW_REAL_ESTATE"
+name_zh = "房地产"
+aliases = ["地产", "房地产开发", "物业管理", "园区开发"]
+
+[[sectors]]
+sector_code = "SW_RETAIL"
+name_zh = "商贸零售"
+aliases = ["零售", "一般零售", "跨境电商", "互联网电商"]
+
+[[sectors]]
+sector_code = "SW_SOCIAL_SVC"
+name_zh = "社会服务"
+aliases = ["旅游", "酒店餐饮", "免税", "教育", "景区"]
+
+[[sectors]]
+sector_code = "SW_BANK"
+name_zh = "银行"
+aliases = ["银行业", "国有大行", "股份制银行", "城商行"]
+
+[[sectors]]
+sector_code = "SW_NON_BANK_FIN"
+name_zh = "非银金融"
+aliases = ["证券", "券商", "保险", "多元金融"]
+
+[[sectors]]
+sector_code = "SW_CONGLOMERATE"
+name_zh = "综合"
+aliases = ["综合行业", "综合类"]
+
+[[sectors]]
+sector_code = "SW_BLDG_MAT"
+name_zh = "建筑材料"
+aliases = ["建材", "水泥", "玻璃玻纤", "装修建材"]
+
+[[sectors]]
+sector_code = "SW_BLDG_DEC"
+name_zh = "建筑装饰"
+aliases = ["建筑", "基建", "房屋建设", "专业工程", "装饰园林"]
+
+[[sectors]]
+sector_code = "SW_POWER_EQUIP"
+name_zh = "电力设备"
+aliases = ["新能源电力设备", "电网设备", "光伏", "风电", "储能", "电池", "特高压"]
+
+[[sectors]]
+sector_code = "SW_MACHINERY"
+name_zh = "机械设备"
+aliases = ["机械", "工业母机", "工程机械", "机器人", "自动化设备"]
+
+[[sectors]]
+sector_code = "SW_DEFENSE"
+name_zh = "国防军工"
+aliases = ["军工", "航空航天", "商业航天", "航天", "船舶海工", "卫星互联网"]
+
+[[sectors]]
+sector_code = "SW_COMPUTER"
+name_zh = "计算机"
+aliases = ["软件", "信创", "人工智能", "算力", "IT服务"]
+
+[[sectors]]
+sector_code = "SW_MEDIA"
+name_zh = "传媒"
+aliases = ["游戏", "影视", "出版", "广告营销", "短剧"]
+
+[[sectors]]
+sector_code = "SW_TELECOM"
+name_zh = "通信"
+aliases = ["光通信", "光模块", "运营商", "5G", "6G", "通信设备"]
+
+[[sectors]]
+sector_code = "SW_COAL"
+name_zh = "煤炭"
+aliases = ["煤炭开采", "焦炭"]
+
+[[sectors]]
+sector_code = "SW_PETROCHEM"
+name_zh = "石油石化"
+aliases = ["油气", "炼化", "石油", "油服"]
+
+[[sectors]]
+sector_code = "SW_ENV"
+name_zh = "环保"
+aliases = ["污水处理", "固废治理", "环境治理", "节能环保"]
+
+[[sectors]]
+sector_code = "SW_BEAUTY"
+name_zh = "美容护理"
+aliases = ["医美", "化妆品", "个护"]
