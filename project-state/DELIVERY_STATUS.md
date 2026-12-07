@@ -5,10 +5,10 @@ deferred work, real run evidence, blockers, P2 backlog, and abandoned routes.
 Update only this file when stage progress changes; keep permanent north star,
 red lines, and milestone definitions in `AGENTS.md`.
 
-- **Last updated**: 2026-12-07
-- **Current mainline base**: PR #30 merged on `origin/main` (`2c31f2c`).
-- **Active PR**: PR #31 (`v2-stage1-market-foundation`) — **Hybrid Plan PR 1 (`V2-S1` Offline Market Foundation = `OFFLINE_VERIFIED`)**: implement offline CSV/JSON daily market ingestion (`market_intelligence/v2_market_ingest.py`), transactional WAL store with low-coverage snapshot protection & audit log (`market_intelligence/v2_market_store.py`), and CLI (`market_intelligence/v2_market_cli.py`) with 0 external HTTP requests.
-- **Current Stage Goal**: V1 MVP (`BLUEPRINT.md`) and V2 Stage 0 (`BLUEPRINT_V2.md` & frozen contracts at `2c31f2c`) are merged on `main`. Executing the approved **Hybrid Plan (3 PRs)**: PR 1 (`V2-S1` offline market table foundation, current PR #31) and PR 2 (`V2-S2` 4-source dual-timeline event/cooldown/archive foundation) complete deterministic bases offline first, followed by PR 3 unifying up to 2 candidate market sources and 2–3 high-timeliness Chinese news sources.
+- **Last updated**: 2026-12-08
+- **Current mainline base**: PR #31 merged on `origin/main` (`2502b12`).
+- **Active PR**: PR #32 (`v2-stage2-event-engine`) — **Hybrid Plan PR 2 (`V2-S2` Offline Dual-Timeline Event Foundation = `OFFLINE_VERIFIED`)**: implement dual-timeline event ingestion & read-only V1 4-source bridge (`market_intelligence/v2_event_ingest.py`), transactional WAL store with 3-day cooldown / day-6 expiration / cold archive (`market_intelligence/v2_event_store.py`), and CLI (`market_intelligence/v2_event_cli.py`) with 0 external HTTP requests.
+- **Current Stage Goal**: V1 MVP (`BLUEPRINT.md`), V2 Stage 0 (`2c31f2c`), and Hybrid PR 1 (`V2-S1` offline market table foundation at `2502b12`) are merged on `main`. Executing Hybrid Plan PR 2 (`V2-S2` 4-source dual-timeline event/cooldown/archive foundation, current PR #32), paving the way for Hybrid PR 3 unified online source validation.
 - **Work-Package Scope Lock**: Once approved, lock scope to the named files and acceptance criteria; record non-blocking findings in the P2 backlog instead of expanding active scope.
 
 ## Unified Status Legend
@@ -37,8 +37,8 @@ red lines, and milestone definitions in `AGENTS.md`.
 | Package / Stage | Status | Real Evidence & Honest Assessment |
 | --- | --- | --- |
 | **V2-S0: Blueprint v2, `AGENTS.md` Rewrite & Frozen Contracts** | `USER_ACCEPTED` (Merged on `main` in PR #30 `2c31f2c`) | `BLUEPRINT_V2.md`, updated `AGENTS.md`, `contracts/v2_sector_taxonomy.toml` (31 SW L1 sectors, 3 A-share benchmarks, no KOSPI/SP500), `contracts/v2_global_contract.toml` (14 formulas, L1–L5 rules, 3-day cooldown, 4D outbound policy, stop-loss caps), and `market_intelligence/v2_contracts.py` verified on Ubuntu & Windows CI and merged. |
-| **V2-S1: Market Turnover & Sector Board Foundation** | `OFFLINE_VERIFIED` (Hybrid PR 1 / PR #31 offline foundation; online adapters pending PR 3) | Implemented `v2_market_ingest.py` (CSV/JSON canonical CNY/SHARES conversion, 31-sector disambiguation, `>=0.85` `27/31` floor), `v2_market_store.py` (WAL SQLite store rejecting `26/31` overwrite, `date_drift` / `close_revision_drift` / `cross_source_overlap_diff` audit, S3 read APIs), and `v2_market_cli.py`, all offline-verified (`tests/product/test_v2_market.py`, 0 HTTP requests). Candidate online adapters & live coverage stay open until Hybrid PR 3. |
-| **V2-S2: High-Timeliness News & Dual-Timeline Event/Reminder Engine** | `NOT_STARTED` | Parallel candidate after V2-S0 merge: add 2–3 Chinese catalyst news sources, `raw_time_span` / `published_at` / `received_at` / `event_date`, 3-calendar-day broadcast cooldown reminders, 5-trading-day `expired_unverified` pruning, and cold archive. |
+| **V2-S1: Market Turnover & Sector Board Foundation** | `OFFLINE_VERIFIED` (Hybrid PR 1 merged on `main` in PR #31 `2502b12`; online adapters pending PR 3) | Implemented `v2_market_ingest.py`, `v2_market_store.py`, and `v2_market_cli.py`, verified on Ubuntu & Windows CI (`tests/product/test_v2_market.py`, 0 HTTP requests) and merged. Candidate online adapters & live coverage verification remain scheduled for Hybrid PR 3. |
+| **V2-S2: High-Timeliness News & Dual-Timeline Event/Reminder Engine** | `OFFLINE_VERIFIED` (Hybrid PR 2 / PR #32 offline foundation; new Chinese sources pending PR 3) | Implemented `v2_event_ingest.py` (timezone-aware deterministic date parsing, fuzzy-date isolation, 4-tuple canonical dedup key, read-only V1 4-source bridge), `v2_event_store.py` (WAL SQLite store, read-only `due` + idempotent `ack`, 3-calendar-day cooldown + last-trading-day fallback, day-6 `expired_unverified` pruning, cold archive lookup & point-in-time `as_of` replay), and `v2_event_cli.py`, all offline-verified (`tests/product/test_v2_events.py`, 0 HTTP requests). Adding 2–3 high-timeliness Chinese catalyst sources stays open until Hybrid PR 3. |
 | **V2-S3: 14 Deterministic Formulas & Pre-LLM `max_allowed_level` Gate** | `NOT_STARTED` | Awaits S1 and S2; implements short/long-window decoupling and dual-evidence gate (`L3` failsafe). |
 | **V2-S4: 4D Outbound Intersection & Lightweight 2-LLM + Adjudicator Orchestration** | `NOT_STARTED` | Awaits S3; implements pre-run 4D intersection, upfront risk budget reservation, Analyst LLM + isolated Risk LLM + deterministic adjudicator + isolated V2 free-text guard. |
 | **V2-S5: Role 3 Minimal 5-Block Renderer & Context-Aware Zero-Source Guard** | `NOT_STARTED` | Awaits S4 and S2 reminder writeback; renders unnumbered 5-block brief and atomic `run_id` private provenance ledger. |
@@ -52,9 +52,9 @@ red lines, and milestone definitions in `AGENTS.md`.
 ## 3. Immediate Next Stage: Hybrid Plan Execution (`V2-S1` -> `V2-S2` -> Unified Source Expansion)
 
 - **User-approved route (`2026-12-07`): Hybrid 3-PR Plan** following PR #30 (`2c31f2c`):
-  1. **PR 1 (`V2-S1`, current PR #31)**: Offline daily market/sector ingestion, unit/coverage validation, WAL store, and `import`/`show` CLI (`0` external requests).
-  2. **PR 2 (`V2-S2`, next after PR #31)**: Offline dual-timeline event, 3-calendar-day cooldown reminder (`due` read-only / `ack` idempotent write), day-6 `expired_unverified` pruning, and cold archive built over existing 4-source outputs (`0` external requests).
-  3. **PR 3 (Unified Online Expansion)**: Evaluate up to 2 candidate market sources and 2–3 high-timeliness Chinese news sources (recommended initial probe ceiling `<= 10` non-CI `--allow-network` requests total), keeping §5.7 stop-loss fallback to the local daily table active.
+  1. **PR 1 (`V2-S1`, merged in PR #31 `2502b12`)**: Offline daily market/sector ingestion, unit/coverage validation, WAL store, and `import`/`show` CLI (`0` external requests).
+  2. **PR 2 (`V2-S2`, current PR #32)**: Offline dual-timeline event, 3-calendar-day cooldown reminder (`due` read-only / `ack` idempotent write), day-6 `expired_unverified` pruning, and cold archive built over existing 4-source outputs (`0` external requests).
+  3. **PR 3 (Unified Online Expansion, next after PR #32)**: With explicit non-CI `--allow-network` authorization, evaluate up to 2 candidate market sources and 2–3 high-timeliness Chinese news sources (recommended initial probe ceiling `<= 10` requests total), keeping §5.7 stop-loss fallback to the local daily table active.
 
 ## 4. P2 Backlog (Non-Blocking)
 
