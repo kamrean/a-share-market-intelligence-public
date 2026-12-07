@@ -29,6 +29,7 @@ RUN_MODE = "live_observation"  # Historical table discriminator required by the 
 SYNTHETIC_HASH = hashlib.sha256(b"authored fixture").hexdigest()
 PRICE_PAIRS = (("4897.123", "4984.356"), ("13402.975", "13360.842"), ("3820.456", "3855.982"))
 FAKE_KEY = "offline-test-Gemini-private-canary"
+FAKE_DEEPSEEK_KEY = "offline-test-DeepSeek-private-canary"
 USAGE = {"promptTokenCount": 159, "candidatesTokenCount": 82, "totalTokenCount": 241}
 LABELS = (
     "美国城市全体消费者物价指数（CPI-U，全项目，未季调，1982–84=100）",
@@ -42,9 +43,11 @@ class IsolatedEnv(dict):
     """Real environ is never enumerated. Credential reads are opt-in and always synthetic."""
 
     allow_gemini = False
+    allow_deepseek = False
 
     def _check(self, key):
-        if key == "DATA369_API_KEY" or (key == "GEMINI_API_KEY" and not self.allow_gemini):
+        if (key == "DATA369_API_KEY" or (key == "GEMINI_API_KEY" and not self.allow_gemini)
+                or (key == "DEEPSEEK_API_KEY" and not self.allow_deepseek)):
             raise AssertionError(f"unexpected credential access: {key}")
 
     def __getitem__(self, key):
@@ -75,6 +78,13 @@ def model_answer(evidence_id):
 def rest_envelope(answer):
     return {"candidates": [{"content": {"parts": [{"text": json.dumps(answer, ensure_ascii=False)}]}}],
             "usageMetadata": USAGE.copy()}
+
+
+def deepseek_envelope(answer):
+    return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer, ensure_ascii=False)}}],
+            "usage": {"prompt_tokens": 118, "completion_tokens": 73, "total_tokens": 192,
+                      "prompt_tokens_details": {"cached_tokens": 39},
+                      "completion_tokens_details": {"reasoning_tokens": 21}}}
 
 
 def wire_bytes(document):
@@ -1308,6 +1318,330 @@ class GeminiBriefTests(unittest.TestCase):
         self.assertNotEqual(0, refusal)
         self.assertNotIn(FAKE_KEY, out.getvalue() + err.getvalue())
         self.assertFalse(self.paths["budget_db"].exists())
+
+
+    def deepseek_options(self):
+        return dict(provider="deepseek", paths={"data_dir": self.root}, expected_brief_sha256=self.sha)
+
+    def deepseek_endpoint(self, body, status=200):
+        resolver, pinned, connection = self.fake_endpoint(body, status)
+        self.env.allow_gemini = False
+        self.env.allow_deepseek = True
+        self.env["DEEPSEEK_API_KEY"] = FAKE_DEEPSEEK_KEY
+        return resolver, pinned, connection
+
+    def test_deepseek_preview_and_cli_use_same_allowlist_and_provider_model(self):
+        self.use_frozen_fixture()
+        gemini_preview = self.preview()
+        self.assert_public_preview(gemini_preview, "PREVIEW_READY")
+        result = gemini.preview_gemini_brief(provider="deepseek")
+        self.assertEqual(("PREVIEW_READY", "deepseek", "deepseek-chat", 0),
+                         tuple(result[k] for k in ("status", "provider", "model", "model_requests_used")))
+        self.assertEqual(gemini_preview["outbound_payload"], result["outbound_payload"])
+        self.restrict_values(wire_bytes(result).decode())
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, gemini.main(["preview", "--provider", "deepseek", "--json"]))
+            self.assertEqual(result, json.loads(output.getvalue()))
+        self.env.update(DEEPSEEK_MODEL="deepseek-reasoner", GEMINI_MODEL="gemini-unrelated")
+        self.assertEqual("deepseek-reasoner", gemini.preview_gemini_brief(provider="deepseek")["model"])
+        explicit = gemini.preview_gemini_brief(provider="deepseek", model="deepseek-explicit")
+        self.assertEqual("deepseek-explicit", explicit["model"])
+        self.assertFalse(self.paths["budget_db"].exists())
+
+    def test_deepseek_missing_or_blank_key_blocks_before_any_sqlite_or_network(self):
+        self.use_frozen_fixture()
+        self.env.allow_deepseek = True
+        with patch.object(sqlite3, "connect", side_effect=AssertionError("unexpected SQLite access")), \
+                patch.object(gemini, "_resolve_public", side_effect=AssertionError("unexpected DNS")):
+            for key in (None, "", "  \t  "):
+                if key is not None:
+                    self.env["DEEPSEEK_API_KEY"] = key
+                with self.subTest(key=key), redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(2, gemini.main(["run", "--allow-network", "--provider", "deepseek", "--json"]))
+                    result = json.loads(output.getvalue())
+                    self.assertEqual(("BLOCKED_MISSING_KEY", "deepseek", 0),
+                                     tuple(result[k] for k in ("status", "provider", "model_requests_used")))
+        for key in ("bad key", "bad\nkey", "bad\x7fkey", "badékey"):
+            self.env["DEEPSEEK_API_KEY"] = key
+            with self.subTest(key=key), self.assertRaisesRegex(Invalid, "invalid_api_key"):
+                gemini.run_gemini_brief(allow_network=True, provider="deepseek")
+        self.assertFalse(self.paths["budget_db"].exists())
+
+    def test_deepseek_coexists_with_gemini_and_supports_linked_corrections(self):
+        options = self.deepseek_options()
+        self.run_adapter(transport=self.transport())
+        protected = {self.paths[k]: self.paths[k].read_bytes() for k in
+                     ("brief_md", "brief_json", "out_md", "out_eval", "out_json")}
+        preview = gemini.preview_gemini_brief(**options)
+        stem = "p4firstdata-deepseek-20261205-v1"
+        target = self.paths["out_md"].parent / stem
+        def respond(request):
+            [reservation] = [row for row in self.read_calls() if row["model"] == "deepseek-chat"]
+            self.assertEqual(("in_progress", stem + ":deepseek-chat"),
+                             (reservation["status"], reservation["task_key"]))
+            return 200, {}, wire_bytes(deepseek_envelope(self.answer))
+
+        transport = Mock(side_effect=respond)
+        result = gemini.run_gemini_brief(**options, transport=transport)
+        transport.assert_called_once()
+        self.assertEqual(("BRIEF_READY", "deepseek", "deepseek-chat", "offline_test", 1, "PENDING"),
+                         tuple(result[k] for k in ("status", "provider", "model", "transport_mode",
+                                                   "model_requests_used", "human_verdict")))
+        request = transport.call_args.args[0]
+        self.assertEqual(("POST", "api.deepseek.com", "/chat/completions"),
+                         tuple(request[k] for k in ("method", "host", "path")))
+        body = json.loads(request["body"])
+        self.assertEqual({"model", "messages", "temperature", "max_tokens", "response_format"}, set(body))
+        self.assertEqual(("deepseek-chat", 0.2, 4096, {"type": "json_object"}),
+                         tuple(body[k] for k in ("model", "temperature", "max_tokens", "response_format")))
+        system, user = body["messages"]
+        self.assertEqual("system", system["role"])
+        for field in (*self.answer, *self.answer["analysis_items"][0], *self.answer["watchlist"][0]):
+            self.assertIn(field, system["content"])
+        self.assertEqual({"role": "user", "content": gemini._json(preview["outbound_payload"])}, user)
+        prompt_bytes = sum(len(message["content"].encode()) for message in body["messages"])
+        self.assertEqual(prompt_bytes, preview["outbound_summary"]["prompt_bytes"])
+        self.restrict_values(request["body"].decode())
+        self.restrict_values(wire_bytes(result).decode())
+        self.assertEqual(protected, {p: p.read_bytes() for p in protected})
+        markdown = target.with_suffix(".md").read_text(encoding="utf8")
+        self.assertIn(gemini.render_private_parts12_preview(**self.options()), markdown)
+        self.assertIn("## 三、模型研究分析、反方质疑与观察清单", markdown.splitlines())
+        private_json = target.with_suffix(".json")
+        brief = json.loads(private_json.read_bytes())
+        evaluation = json.loads(target.with_suffix(".eval.json").read_bytes())
+        for document in (brief, evaluation):
+            self.assertEqual(("deepseek", "deepseek-chat"), (document["provider"], document["model"]))
+        self.assertEqual(self.answer, brief["part3"])
+        self.assertEqual(["PENDING"] * 3, [claim["human_verdict"] for claim in evaluation["claims"]])
+        [call] = [row for row in self.read_calls() if row["model"] == "deepseek-chat"]
+        self.assertEqual(("completed", 118, 73, 192), tuple(call[k] for k in
+                         ("status", "input_tokens", "output_tokens", "total_tokens")))
+        with self.assertRaisesRegex(Invalid, "duplicate_task_key"):
+            gemini.run_gemini_brief(**options, transport=transport)
+        transport.assert_called_once()
+        ledger = self.root / "corrections.sqlite3"
+        gemini.register_brief(self.paths["out_json"], ledger_path=ledger)
+        correction = gemini.create_linked_correction(target_json=private_json, ledger_path=ledger,
+            correction_kind="controlled_drill", reason="演练复核。", summary="复核观察的时间范围。", evidence_ids=[self.evidence_id])
+        self.assertEqual(hashlib.sha256(target.with_suffix(".md").read_bytes()).hexdigest(), correction["supersedes"])
+        correction_json, _ = self.correction_files(private_json, correction["report_id"])
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(0, gemini.main(["correct", "--target-json", str(correction_json), "--ledger", str(ledger),
+                "--kind", "controlled_drill", "--reason", "演练复核。", "--summary", "核对公告覆盖范围。",
+                "--evidence-id", self.evidence_id, "--json"]))
+            self.assertEqual(correction["report_id"], json.loads(out.getvalue())["supersedes"])
+        self.assert_correction_counts(ledger, offline=(2, 2, 0))
+
+    def test_dated_deepseek_excludes_turnovers_from_request_and_receipts(self):
+        amount, official_value = "783918.54", "249681357.24"
+        turnover = dict(provider_amounts={"000001.SH": amount}, official=dict(market_scope="沪深两市",
+                        value=official_value, unit="亿元", evidence_id="operator:turnover-20261208"))
+        options = dict(self.dated_fixture(turnover=turnover), provider="deepseek")
+        preview = gemini.preview_gemini_brief(**options)
+        envelope = deepseek_envelope(self.answer)
+        transport = self.transport(envelope)
+        result = gemini.run_gemini_brief(**options, transport=transport)
+        public = wire_bytes([preview, result]).decode() + transport.call_args.args[0]["body"].decode()
+        self.restrict_values(public)
+        self.assertNotIn(amount, public)
+        self.assertNotIn(official_value, public)
+        stem = "daily-deepseek-2026-12-08-v1"
+        target = self.paths["out_md"].parent / stem
+        for suffix in (".md", ".json", ".eval.json"):
+            self.assertTrue(target.with_suffix(suffix).is_file())
+        self.assertIn(amount, target.with_suffix(".md").read_text(encoding="utf8"))
+        [call] = self.read_calls()
+        self.assertEqual((stem + ":deepseek-chat", 192), (call["task_key"], call["total_tokens"]))
+
+    def test_deepseek_rejects_invalid_provider_model_and_restricted_identifiers_or_news(self):
+        options = self.deepseek_options()
+        transport = self.transport(deepseek_envelope(self.answer))
+        cases = (({"provider": "other"}, "invalid_provider"), ({"model": "gemini-2.5-flash"}, "invalid_model"),
+                 ({"model": "deepseek-v1." + PRICE_PAIRS[0][1]}, "restricted_content"),
+                 ({"task_key": "task-1." + PRICE_PAIRS[0][1]}, "restricted_content"))
+        for override, reason in cases:
+            args = dict(options, **override)
+            with self.subTest(override=override):
+                if "task_key" not in override:
+                    with self.assertRaisesRegex(Invalid, reason):
+                        gemini.preview_gemini_brief(**args)
+                with self.assertRaisesRegex(Invalid, reason):
+                    gemini.run_gemini_brief(**args, transport=transport)
+        options = dict(self.dated_fixture(turnover=dict(provider_amounts={"000001.SH": "783918.54"}, official=None),
+                                          title_suffix=" 783,918.540"), provider="deepseek")
+        with self.assertRaisesRegex(Invalid, "restricted_content"):
+            gemini.run_gemini_brief(**options, transport=transport)
+        transport.assert_not_called()
+        self.assertFalse(self.paths["budget_db"].exists())
+
+
+    def test_deepseek_pinned_https_sends_bearer_only_in_header(self):
+        self.use_frozen_fixture()
+        resolver, pinned, conn = self.deepseek_endpoint(wire_bytes(deepseek_envelope(self.answer)))
+        earliest = gemini.time.monotonic() + 60
+        result = gemini.run_gemini_brief(allow_network=True, provider="deepseek")
+        resolver.assert_called_once()
+        host, deadline = resolver.call_args.args
+        self.assertEqual("api.deepseek.com", host)
+        self.assertLessEqual(earliest, deadline)
+        self.assertLessEqual(deadline, gemini.time.monotonic() + 60)
+        pinned.assert_called_once_with(host, "203.0.113.7", deadline)
+        conn.request.assert_called_once()
+        method, path = conn.request.call_args.args
+        kwargs = conn.request.call_args.kwargs
+        self.assertEqual(("POST", "/chat/completions"), (method, path))
+        headers = {k.lower(): v for k, v in kwargs["headers"].items()}
+        self.assertEqual("Bearer " + FAKE_DEEPSEEK_KEY, headers.pop("authorization"))
+        self.assertEqual("application/json", headers["content-type"])
+        self.assertNotIn(FAKE_DEEPSEEK_KEY, repr((host, path, headers, kwargs["body"], result)))
+        self.restrict_values(kwargs["body"].decode())
+        for path in [self.paths["budget_db"], *self.paths["out_md"].parent.glob("*deepseek*")]:
+            self.assertNotIn(FAKE_DEEPSEEK_KEY.encode(), path.read_bytes())
+        conn.close.assert_called_once()
+
+    def test_deepseek_transport_requires_private_token_and_blocks_secret_reflection(self):
+        with self.assertRaisesRegex(Invalid, "direct_live_transport_forbidden"):
+            gemini._deepseek_https_transport({}, api_key=FAKE_DEEPSEEK_KEY)
+        with self.assertRaisesRegex(Invalid, "direct_live_transport_forbidden"):
+            gemini.run_gemini_brief(**self.deepseek_options(), transport=gemini._deepseek_https_transport)
+        self.assertFalse(self.paths["budget_db"].exists())
+        self.use_frozen_fixture()
+        reflected = dict(deepseek_envelope(self.answer), debug=FAKE_DEEPSEEK_KEY)
+        _, _, conn = self.deepseek_endpoint(wire_bytes(reflected))
+        with self.assertRaisesRegex(Invalid, "secret") as caught:
+            gemini.run_gemini_brief(allow_network=True, provider="deepseek")
+        self.assertNotIn(FAKE_DEEPSEEK_KEY, str(caught.exception))
+        self.assertNotIn(FAKE_DEEPSEEK_KEY.encode(), self.paths["budget_db"].read_bytes())
+        self.assertEqual("unknown_usage", self.read_calls()[0]["status"])
+        self.assertFalse(list(self.paths["out_md"].parent.glob("*deepseek*")))
+        conn.request.assert_called_once()
+
+    def test_deepseek_budget_shared_across_providers(self):
+        self.run_adapter(transport=self.transport())
+        transport = self.transport(deepseek_envelope(self.answer))
+        with self.assertRaisesRegex(Invalid, "daily_budget_exhausted"):
+            gemini.run_gemini_brief(**self.deepseek_options(), transport=transport, max_calls_per_day=1,
+                                    clock=lambda: datetime(2026, 12, 5, 6, tzinfo=timezone.utc))
+        transport.assert_not_called()
+        self.assertEqual(1, len(self.read_calls()))
+
+    def test_deepseek_refuses_overrides_into_gemini_output_names(self):
+        transport = self.transport(deepseek_envelope(self.answer))
+        brief_dir = self.paths["out_md"].parent
+        for field, filename in (("out_md", "p4firstdata-gemini-20261205-v1.md"),
+                                ("out_json", "p4firstdata-gemini-20261205-v1.json"),
+                                ("out_eval", "daily-gemini-2026-12-08-v1.eval.json"),
+                                ("budget_db", "daily-gemini-2026-12-08-v1.md")):
+            options = self.deepseek_options()
+            reserved = brief_dir / filename
+            options["paths"][field] = reserved
+            with self.subTest(field=field), self.assertRaisesRegex(Invalid, "protected_path"):
+                gemini.run_gemini_brief(**options, transport=transport)
+            self.assertFalse(reserved.exists())
+        self.assertFalse(self.paths["budget_db"].exists())
+        transport.assert_not_called()
+
+    def test_deepseek_redirect_and_definite_http_rejections_leave_budget_resolved(self):
+        self.use_frozen_fixture()
+        for status in (302, 400, 401, 402, 403, 404, 413, 415, 422, 429):
+            with self.subTest(status=status):
+                resolve, _, conn = self.deepseek_endpoint(b"", status)
+                conn.getresponse.return_value.headers["Location"] = "https://redirect.invalid/"
+                with self.assertRaisesRegex(Invalid, f"http_(redirect|status)_{status}"):
+                    gemini.run_gemini_brief(allow_network=True, provider="deepseek", task_key=f"http-{status}",
+                                            max_calls_per_day=10)
+                self.assertTrue(all(r["status"] == "failed" for r in self.read_calls()))
+                resolve.assert_called_once()
+                conn.request.assert_called_once()
+        self.assertEqual(10, len(self.read_calls()))
+
+    def test_deepseek_pre_send_failure_leaves_day_open_for_another_request(self):
+        self.use_frozen_fixture()
+        _, _, conn = self.deepseek_endpoint(wire_bytes(deepseek_envelope(self.answer)))
+        conn.connect.side_effect = ConnectionRefusedError()
+        with self.assertRaises(Invalid):
+            gemini.run_gemini_brief(allow_network=True, provider="deepseek", task_key="connect")
+        conn.request.assert_not_called()
+        self.assertEqual("failed", self.read_calls()[0]["status"])
+        conn.connect.side_effect = None
+        result = gemini.run_gemini_brief(allow_network=True, provider="deepseek", task_key="recovered")
+        self.assertEqual("BRIEF_READY", result["status"])
+        conn.request.assert_called_once()
+
+    def test_deepseek_post_send_timeout_connection_and_http_errors_block_the_day(self):
+        self.use_frozen_fixture()
+        for day, case in enumerate(("timeout", "connection", 408, 502), start=1):
+            now = datetime(2026, 12, day, tzinfo=timezone.utc)
+            with self.subTest(case=case), patch.object(gemini, "utc_now", return_value=now):
+                _, _, conn = self.deepseek_endpoint(b"", case if isinstance(case, int) else 200)
+                if case == "timeout":
+                    conn.getresponse.side_effect = TimeoutError()
+                elif case == "connection":
+                    conn.request.side_effect = ConnectionResetError()
+                with self.assertRaises(Invalid):
+                    gemini.run_gemini_brief(allow_network=True, provider="deepseek", task_key=f"post-{case}")
+                [row] = [r for r in self.read_calls() if r["day"] == now.date().isoformat()]
+                self.assertEqual("unknown_usage", row["status"])
+                with self.assertRaisesRegex(Invalid, "unresolved_model_usage"):
+                    gemini.run_gemini_brief(allow_network=True, provider="deepseek", task_key=f"new-{case}")
+                conn.request.assert_called_once()
+
+    def test_deepseek_missing_or_invalid_usage_blocks_other_tasks_same_day(self):
+        usage = {"prompt_tokens": 118, "completion_tokens": 73}
+        cases = (None, {}, [], usage, {"total_tokens": 191}, {"completion_tokens": 73}, {"prompt_tokens": 118},
+                 dict(usage, completion_tokens=True), dict(usage, prompt_tokens=-1), dict(usage, total_tokens=117),
+                 dict(usage, total_tokens=2**63), dict(usage, prompt_tokens="118"))
+        for index, bad in enumerate(cases):
+            options = self.deepseek_options()
+            self.paths["budget_db"] = options["paths"]["budget_db"] = self.root / f"usage-{index}.sqlite3"
+            envelope = deepseek_envelope(self.answer)
+            if bad is None:
+                del envelope["usage"]
+            else:
+                envelope["usage"] = bad
+            transport = self.transport(envelope)
+            with self.subTest(usage=bad):
+                with self.assertRaisesRegex(Invalid, "unknown_model_usage"):
+                    gemini.run_gemini_brief(**options, transport=transport)
+                [row] = self.read_calls()
+                self.assertEqual(("unknown_usage", "unknown_model_usage"), (row["status"], row["reason"]))
+                with self.assertRaisesRegex(Invalid, "unresolved_model_usage"):
+                    gemini.run_gemini_brief(**options, transport=transport, task_key="another")
+                transport.assert_called_once()
+        self.assertFalse(list(self.paths["out_md"].parent.glob("*deepseek*")))
+
+    def test_deepseek_rejects_invalid_envelopes_truncation_and_unsafe_or_unsupported_claims(self):
+        envelope = deepseek_envelope(self.answer)
+        choice = envelope["choices"][0]
+        unsafe = deepcopy(self.answer)
+        unsafe["analysis_items"][0]["statement"] = "买入"
+        invented = model_answer("news:000000000000")
+        cases = [
+            ([], None),
+            (dict(envelope, choices=[]), None),
+            (dict(envelope, choices=[{"finish_reason": "stop"}]), None),
+            (dict(envelope, choices=[{"message": choice["message"]}]), "incomplete_model_response"),
+            (dict(envelope, choices=[dict(choice, finish_reason="length")]), "incomplete_model_response"),
+            (dict(envelope, choices=[dict(choice, message={"content": []})]), None),
+            (dict(envelope, choices=[dict(choice, message={"content": "{"})]), "invalid_json"),
+            (deepseek_envelope(unsafe), None),
+            (deepseek_envelope(invented), None),
+        ]
+        for index, (body, reason) in enumerate(cases):
+            options = self.deepseek_options()
+            self.paths["budget_db"] = options["paths"]["budget_db"] = self.root / f"output-{index}.sqlite3"
+            transport = self.transport(body)
+            with self.subTest(index=index), self.assertRaises(Invalid) as caught:
+                gemini.run_gemini_brief(**options, transport=transport)
+            if reason:
+                self.assertEqual(reason, str(caught.exception))
+            if reason == "incomplete_model_response":
+                [call] = self.read_calls()
+                self.assertEqual(("failed", 118, 73, 192), tuple(call[k] for k in
+                                 ("status", "input_tokens", "output_tokens", "total_tokens")))
+            self.assertFalse(list(self.paths["out_md"].parent.glob("*deepseek*")))
+            transport.assert_called_once()
 
 
 if __name__ == "__main__":

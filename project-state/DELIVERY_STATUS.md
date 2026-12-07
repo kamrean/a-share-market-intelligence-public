@@ -5,10 +5,10 @@ deferred work, real run evidence, blockers, P2 backlog, and abandoned routes.
 Update only this file when stage progress changes; keep permanent north star,
 red lines, and milestone definitions in `AGENTS.md`.
 
-- **Last updated**: 2026-12-06
-- **Current mainline base**: PR #26 merged on `origin/main` (`49f51f1079bf1c991e0577695bd8abd93fc6798b`).
-- **Active PR**: PR #27 (`stage8-pr27-reusable-daily-m3`) — reusable trading-day capture, optional 369 turnover (`amount`) support, dated Gemini briefs, and an M3 append-only `supersedes` correction ledger.
-- **Current Stage Goal**: Produce the **first local three-part A-share daily brief** using real data and a single real model, complete human evidence verification, preserve compliant evaluation samples/human verdicts/failure cases, and distinguish any controlled correction drill from real market corrections.
+- **Last updated**: 2026-12-07
+- **Current mainline base**: PR #27 merged on `origin/main` (`e8cde0e9b0cceefb59a3891cbb08adf4dcbaeb9e`).
+- **Active PR**: PR #28 (`stage8-pr28-deepseek-m2`) — official DeepSeek (`deepseek-chat`) adapter support in `gemini_brief.py`, first real-data + real-DeepSeek local Chinese daily brief (`M2 = USER_ACCEPTED`), removal of VPS deployment and Telegram delivery from `BLUEPRINT.md` and `AGENTS.md`, and narrowed MVP target.
+- **Current Stage Goal**: Close out the few remaining MVP output/template polish items, then transition to the post-MVP blueprint upgrade (redesigning overall review/audit logic, market depth, and report output architecture).
 - **Work-Package Scope Lock**: Once approved, lock scope to the named files and acceptance criteria; record non-blocking findings in the P2 backlog instead of expanding active scope.
 
 ## Unified Status Legend
@@ -19,69 +19,73 @@ red lines, and milestone definitions in `AGENTS.md`.
 - `LIVE_FETCHED`: Real external data fetched/parsed successfully; accuracy or research value not yet verified.
 - `LIVE_VERIFIED`: Real data or runtime behavior verified against explicit acceptance criteria.
 - `USER_ACCEPTED`: Real end-to-end deliverable reviewed and accepted by the user.
+- `DEFERRED`: Explicitly deferred by user decision to a later upgrade stage.
+- `REMOVED`: Permanently removed from project scope and blueprint by user decision.
 - `BLOCKED`: Explicit unresolved blocker prevents progression.
 
 ## 1. Real Business Milestone Track
 
 | Milestone | Status | Real Evidence & Honest Assessment |
 | --- | --- | --- |
-| **M1: Real A-share core data** | `LIVE_VERIFIED` (three `2026-12-04` index closes) / `LIVE_FETCHED` (4 primary news sources and 2 BLS macro series) | The operator verified the three closes against exchange publications. PR #27's dated capture and optional turnover support are `OFFLINE_VERIFIED`, with **0 new live data requests**. Daily turnover, sector and constituent contribution, and fund flow remain gaps. |
-| **M2: First local real-data + real-model daily brief** | `IN_PROGRESS` | `gemini_brief.py` supports the frozen `2026-12-05` capture and dated captures. Only the verified December 4 closes carry the manual-verification statement. Real product Gemini calls remain **0** pending host `GEMINI_API_KEY` setup. Per-claim human acceptance is pending. Dated end-to-end live MVP runs remain **0/3**. |
-| **M3: Error handling & linked corrections** | `OFFLINE_VERIFIED` | PR #27 adds `PrivateCorrectionLedger` and the `gemini_brief correct` CLI for private briefs. SQLite triggers enforce append-only records. Each correction may reference only a current leaf through `supersedes`. Counts on accepted real briefs remain **0** for `controlled_drill` and **0** for `real_market_correction`. |
-| **M4: Private phone delivery (Telegram)** | `NOT_STARTED` | Telegram is deferred to the final delivery step at M4, after local brief review and correction validation. |
-| **M5: Unattended VPS deployment** | `NOT_STARTED` | Authorized scheduled operation on a VPS is deferred to M5. |
-| **M6: 10 consecutive trading days real run** | `NOT_STARTED` | The 10-trading-day phone delivery window has yet to begin. Record faults and corrections throughout the window. |
-| **M7: Evidence-backed iterative optimization** | `NOT_STARTED` | Use real-run evaluation samples, human verdicts and failure records to choose improvements. |
+| **M1: Real A-share core data** | `LIVE_VERIFIED` (three `2026-12-04` index closes) / `LIVE_FETCHED` (4 primary news sources and 2 BLS macro series) | The operator verified the three `2026-12-04` closes against exchange publications. PR #27's repeatable seven-request dated capture and optional 369 turnover (`amount`) parsing are `OFFLINE_VERIFIED`, with **0 new live data requests** executed since `2026-12-05`. Daily turnover, sector/constituent contribution, and fund flow (`null`) remain open gaps. |
+| **M2: Core MVP — Real-data + real-model local daily brief** | `USER_ACCEPTED` | Executed 1 authorized live DeepSeek (`deepseek-chat`, `official_https`) run over the real `2026-12-05` capture (`3197` input / `1903` output / `5100` total tokens, 8 claims `A1`–`A8`, Red Line 2 clean, zero key leakage). The user reviewed the rendered local three-part Chinese brief on `2026-12-07` and accepted M2 (`USER_ACCEPTED`), while noting minor output-template cleanups for the MVP closeout pass. |
+| **M3: Linked corrections (`supersedes`)** | `OFFLINE_VERIFIED` / `DEFERRED` | `PrivateCorrectionLedger` and `gemini_brief correct` are offline-tested (`tests/product/test_gemini_brief.py`). On `2026-12-07`, the user explicitly deferred live M3 drills (`controlled_drill = 0`, `real_market_correction = 0`) to the post-MVP blueprint upgrade. |
+| **Former M4/M5/M6: Telegram delivery, VPS deployment & 10-day phone window** | `REMOVED` | Permanently removed from `BLUEPRINT.md` and `AGENTS.md` on `2026-12-07` by user decision. The project delivers clean local model-backed research briefs without Telegram or unattended VPS hosting. |
+| **Post-MVP Blueprint Upgrade** | `NOT_STARTED` | Planned immediately after minor MVP closeout polish: overhaul overall review/audit logic, market depth, correction workflows, and report output design. |
 
 ### M1 capture and verification
 
 - P4FIRSTDATA completed `operation_id = p4firstdata-daily-20261205-v1` using **9/9 requests**. The `2026-12-05` capture paired the `2026-12-04` market close with same-`as_of` news. The sanitized receipt is `docs/evidence/p4firstdata-observation.json` (SHA-256 `9abd9dccd640ec384d48cc8013eddf43f2498fcdab1a478c980389fda6b99e5c`).
-- **369 three-index archive.** The frozen capture requested `fields=date,close` and obtained **6/6 cells** across `2026-12-03` and `2026-12-04` with `market_status = PASS`. The receipt records `official_comparison = NOT_COMPARED`. The operator subsequently compared the three `2026-12-04` closes with official exchange published closes and confirmed exact agreement. Only those three closes are `LIVE_VERIFIED`. The `2026-12-03` closes remain `LIVE_FETCHED`.
-- **Same-`as_of` primary news.** With `news_status = PASS`, **4/4 primary news sources** were `LIVE_FETCHED`. Fresh item counts were 30 for `cninfo_disclosure`, 15 for `fed_press`, 10 for `hkex_news` and 20 for recovered `nvidia_ir`. NVIDIA had 0 out-of-scope items.
-- **BLS macro sidecar.** The keyless BLS v1 JSON API recovered `bls_macro`. Both monthly series met the two-calendar-month freshness bound (**2/2** `macro_data_verified`). `CUUR0000SA0` is US CPI-U for All Urban Consumers, unadjusted (1982–84=100). `CES0000000001` is US Total Nonfarm Payrolls, seasonally adjusted (thousands). Both count solely as macro data.
-- **SEC EDGAR.** The final one-attempt retry returned `HTTP 403`. The `sec_edgar` outcome is `permanently_abandoned` and does not block M1 or M2.
-- **PR #27 dated capture.** `market_intelligence/trading_day_brief.py` supports a repeatable seven-request capture for a trading day. It reuses still-valid monthly BLS evidence and skips the permanently abandoned `sec_edgar`. `data369_daily.py` supports optional parsing of the 369 `amount` field. The operator can also attach official turnover evidence. Real-day capture and live verification of the 369 turnover unit await explicit authorization.
+- **369 three-index archive.** The frozen capture requested `fields=date,close` and obtained **6/6 cells** across `2026-12-03` and `2026-12-04` with `market_status = PASS`. The operator compared the three `2026-12-04` closes with official exchange published closes and confirmed exact agreement (`LIVE_VERIFIED`). The `2026-12-03` closes remain `LIVE_FETCHED`.
+- **Same-`as_of` primary news.** With `news_status = PASS`, **4/4 primary news sources** were `LIVE_FETCHED`: 30 items for `cninfo_disclosure`, 15 for `fed_press`, 10 for `hkex_news`, and 20 for recovered `nvidia_ir` (0 out-of-scope items).
+- **BLS macro sidecar.** The keyless BLS v1 JSON API recovered `bls_macro` (**2/2** `macro_data_verified`): `CUUR0000SA0` (US CPI-U, unadjusted, 1982–84=100) and `CES0000000001` (US Total Nonfarm Payrolls, seasonally adjusted, thousands). Both count solely as macro data.
+- **SEC EDGAR.** Returned `HTTP 403` on the final retry (`permanently_abandoned`); does not block MVP.
+- **PR #27 dated capture.** `market_intelligence/trading_day_brief.py` supports repeatable seven-request dated captures (reusing still-valid monthly BLS evidence and skipping `sec_edgar`) and optional 369 `amount` parsing (`data369_daily.py`). Real-day capture and live unit verification of `amount` remain optional pending user authorization.
 
-### M2 local brief and operator review
+### M2 live DeepSeek run and user acceptance (`2026-12-07`)
 
-The operator reviewed the private deterministic three-part real-data brief and
-an interactive `gpt-6.2-astra` draft (trial `01a24461-1bf9-71c1-927c-566fe0fa4b89`).
-The deterministic brief's receipt records
-`local_brief_sha256 = ddf52f56d69e18ef8a96bdafbf5b9739ad0bb3fd44ffb6c1c9ce63f6c0194713`.
+- **Adapter & offline coverage.** PR #28 added `--provider deepseek` (`deepseek-chat`, `https://api.deepseek.com/chat/completions`, `json_object`, stdlib pinned-TLS HTTPS, strict Red Line 2 outbound allowlist excluding 369 closes/returns/turnovers, SQLite budget ledger tracking `prompt_tokens`/`completion_tokens`/`total_tokens`, `http_status_402` unbilled-failure classification) alongside existing `--provider gemini` support (`77/77` offline tests in `tests/product/test_gemini_brief.py`).
+- **Real host execution.**
+  - Preview (`0` requests): `PREVIEW_READY` (`provider=deepseek`, `model=deepseek-chat`, 40 bounded news items + 2 macro series, Red Line 2 clean).
+  - First attempt: `http_status_401` (pre-update host key; cleanly logged as unbilled `failed`, zero retries).
+  - Second attempt (`p4firstdata-deepseek-20261205-v1-try2:deepseek-chat`, after host key update): `BRIEF_READY` (`official_https`, `1` model request, `3197` input / `1903` output / `5100` total tokens, `8` claims `A1`–`A8`).
+  - Sanitized local artifact digests (files remain strictly in private local storage outside Git, verified zero key leakage):
+    - Markdown brief SHA-256: `5d99ccd54c507310af819beae6585693883aa450e5f280da9c19f529edde6f75`
+    - Structured JSON SHA-256: `5987f43bce4ef7869492978c3874b5565a3331d48dbcdce12e79ca6ef654c228`
+- **User acceptance verdict (`2026-12-07`).** User reviewed all three sections and accepted the brief for M2 (`overall_human_verdict = USER_ACCEPTED`, recorded in the private `.eval.json` outside Git).
+- **Recorded MVP closeout polish feedback from user review:**
+  1. Remove inline `[news:...]` (and raw `[macro:...]`) ID suffixes from human-facing rendered Markdown briefs (keep machine-verifiable IDs strictly in structured JSON/eval artifacts).
+  2. Remove the boilerplate manual exchange-comparison note line (`说明：12 月 4 日三项收盘点位已人工核对与交易所公布值一致...`) from future rendered briefs (the operator inspects and repairs any discrepancy directly).
+  3. Minor observed model-output details to address during polish or post-MVP upgrade: tighten financial Chinese translation guidance (e.g., `discount rate` -> `贴现率` rather than `折现率`) and align claim citation lists when summarizing >6 news items.
 
-- `market_intelligence/gemini_brief.py` adds a standard-library Gemini REST adapter. Its strict Red Line 2 outbound allowlist excludes raw 369 price levels. A standalone, single-table SQLite ledger enforces the call budget, and a `FORBIDDEN` guard rejects trade instructions.
-- Parts 1–2 are rendered deterministically in Chinese. They omit verbose `api.369.top` and `NOT_COMPARED` boilerplate and label the BLS series 美国城市全体消费者物价指数 (US CPI-U) and 美国非农就业总人数 (US Total Nonfarm Payrolls). Offline `preview` shows the sanitized outbound content with **0 requests**. The adapter also supports private `.eval.json` evaluation samples.
-- The offline adapter suite is `tests/product/test_gemini_brief.py`. The P1 mismatch guard in `market_intelligence/index_brief_369.py` has regression coverage in `tests/product/test_index_brief_369.py`.
+## 2. Immediate MVP Closeout Items (Before Post-MVP Blueprint Upgrade)
 
-## 2. Current Blockers
+1. **Clean rendered Markdown template (user-requested).** Strip raw `[news:...]` / `[macro:...]` inline ID tags from human-facing Markdown while retaining full ID provenance inside private `.json` / `.eval.json`; remove the manual-verification boilerplate line in Part 2.
+2. **Optional final polish fixes.** Address small known polish items (PR #26 P2 outbound regex edge-case tests; prompt translation precision such as `discount rate` -> `贴现率`; optional single new-trading-day real capture if the user wants 1 fresh-day verification with 369 `amount` before freezing MVP).
+3. **Post-MVP blueprint upgrade planning.** Redesign overall review/audit logic, market depth (turnover, sector/constituent contribution, fund flow), M3 correction workflow, and report output structure.
 
-1. **M2 live acceptance.** Set `GEMINI_API_KEY` locally, inspect the sanitized `preview --json` output, then make one explicitly authorized real Gemini call. Check each substantive claim against its evidence IDs and record the human verdict in the private `.eval.json` sample.
-2. **New-day live capture and market depth verification.** A seven-request capture for a new trading day requires explicit authorization. Confirm the 369 `amount` field and its unit, or attach official turnover evidence. Sources for sector and constituent contribution and for fund flow (currently `null`) remain open after M2 acceptance.
-3. **M3 real-run controlled drill.** Execute one linked correction labeled `controlled_drill` on an accepted M2 private brief before advancing to M4 Telegram delivery.
+## 3. Explicitly Deferred to Post-MVP Blueprint Upgrade
 
-## 3. Explicitly Deferred Until After M2 Human Acceptance
-
-- Multi-model routing and cross-model debate
-- Onboarding additional new data sources
-- Generic multi-provider model abstraction framework
-- Large-scale new offline test/fixture expansion
-- Local small-model OS/VM isolation environments
+- M3 live linked-correction (`supersedes`) drills and upgraded error-handling lifecycle
+- Overall audit/review logic redesign and multi-stage report output overhaul
+- Multi-model routing / cross-model debate
+- Additional data sources (sector/constituent contribution, fund flow)
+- Heavy evaluation platforms (retain lightweight local `.eval.json` samples until the upgrade)
 - Web UI / dashboard panels
-- Heavy evaluation platforms (retain lightweight compliant eval samples, human verdicts, and failure logs locally starting from the first real run instead)
 
 ## 4. P2 Backlog (Non-Blocking)
 
-- **Resolved in PR #26 (P1 within M2).** `market_intelligence/index_brief_369.py` and `market_intelligence/gemini_brief.py` reject `official_comparison == "MISMATCH"` even when the input reports `market_status=PASS`.
-- **Regex regression coverage.** PR #26 review `01a247c0` recorded both underlying findings as P1 and listed no P2 items. The two follow-ups concern offline test coverage.
+- **Regex regression coverage (from PR #26 review `01a247c0`).**
   - Check that the outbound scan detects a restricted decimal after a dotted prefix.
   - Check that masking an evidence ID embedded in free text leaves the full restricted decimal visible to the scan.
-- Add lightweight frozen-sample regression evaluation (e.g., Promptfoo) only after human review of the first real brief reveals recurring error classes.
-- Evaluate Telegram delivery resilience and VPS monitoring once M2–M3 succeed locally.
+- **Model prompt terminology precision.** Clarify standard Chinese financial terminology (e.g., `discount rate` = `贴现率`) and prevent prose claims from mentioning items beyond the 6-ID citation cap.
+- **Lightweight frozen-sample regression evaluation** once the post-MVP audit/output redesign is defined.
 
-## 5. Historical Decisions & Abandoned Routes (Do Not Reopen)
+## 5. Historical Decisions, Removed Scope & Abandoned Routes (Do Not Reopen)
 
+- **Telegram delivery & VPS deployment (`REMOVED`, `2026-12-07`)**: Permanently removed from `BLUEPRINT.md`, `AGENTS.md`, and project targets by user decision. Do not propose Telegram bots, phone push channels, or unattended VPS release tracks unless explicitly re-requested by the user.
 - **BaoStock / Tencent anonymous index probes (`P4B`, `P4D`, `P4T`)**: Closed with preserved receipts; do not reopen or reset quotas.
-- **P4LIVENEWS / P4FIRSTDATA source decisions.** PR #23 circuit-broke `nvidia_ir`, `bls_macro` and `sec_edgar` after five attempts each. The operator authorized one final attempt per source in P4FIRSTDATA. `nvidia_ir` recovered (`live_verified`, 20 fresh items), as did `bls_macro` (`macro_data_verified`, two monthly series via the keyless BLS v1 JSON API). `sec_edgar` returned `HTTP 403` and is **permanently abandoned**. Do not reopen it.
-- **P4FIRSTDATA closeout.** The one-use nine-request operation `p4firstdata-daily-20261205-v1` is complete and its allowance is closed. Alignment with PR #24 (`1dc6ecb`) retired the per-package `tools/governance_contract.py` script in favor of the lightweight CI workflow.
-- **Windows AppContainer local 1.5B model isolation (`P4BLS`)**: Closed after 2 failed ACL reopen attempts (0 BLS requests, 0 model calls); networkless Linux VM remained design-only (`READY FOR CONTRACT ONLY`).
+- **SEC EDGAR (`permanently_abandoned`)**: Returned `HTTP 403` after five P4LIVENEWS attempts plus one final P4FIRSTDATA retry. Do not reopen it.
+- **P4FIRSTDATA closeout**: The one-use nine-request operation `p4firstdata-daily-20261205-v1` is complete and its allowance is closed (`docs/evidence/p4firstdata-observation.json`).
+- **Windows AppContainer local 1.5B model isolation (`P4BLS`)**: Closed after 2 failed ACL reopen attempts (0 BLS requests, 0 model calls); networkless Linux VM remained design-only.
 - **Per-package frozen-HEAD CI governance scripts**: Retired for new PRs in favor of historical regression against merged `7413f1b` plus the full offline product/governance test suites and `git diff --check`.
