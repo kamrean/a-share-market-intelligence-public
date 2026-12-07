@@ -2,9 +2,9 @@
 
 ## 1. Purpose and Delivery Target
 
-Build a personal, read-only market intelligence and multi-agent research system. It focuses on A-share markets and supplements them with Korean and U.S. market context. It collects source-located market, news, event, flow, and sector information, produces evidence-backed research, and delivers informational reports through Telegram.
+Build a personal, read-only market intelligence and research system focused on A-share markets, supplemented by macro and cross-market primary context. It collects source-located market daily bars, news, event, and macro information, runs deterministic validation plus model-backed analytical review, and outputs an accurate, template-compliant local Chinese research daily brief.
 
-The first release is a research MVP: a small, reproducible end-to-end pipeline for collecting evidence, analyzing market context and producing traceable daily reports. Delivery is evaluated through working functionality, transparent methods and genuine execution evidence. This document remains Blueprint v1; amendments use Git history, not a new blueprint version. MVP acceptance, observation acceptance, and VPS release are separate milestones. A GitHub upload alone proves none of them.
+The final MVP target is intentionally scoped to running the complete local pipeline end-to-end with a real model and producing a grounded, accurate, template-compliant daily research brief summarizing the verified data sources and daily index bars. Unattended VPS deployment and Telegram delivery have been permanently removed from this blueprint and from the project target (user decision, `2026-12-07`). After minor MVP closeout fixes, the project transitions to a post-MVP blueprint upgrade redesigning the overall review logic and report output architecture. This document remains Blueprint v1; amendments use Git history, not a new blueprint version. A GitHub upload alone never proves MVP acceptance.
 
 Use only permitted zero-cost information sources for MVP acceptance. Free registration and an API key kept locally are eligible only for a named, reviewed source and explicitly authorized operation. Paid plans, overage, and unapproved source access remain disabled. A public display, account, API response, or parser test is not a use right or a live-verified integration. Model/API costs are separate from source costs.
 
@@ -13,13 +13,14 @@ Use only permitted zero-cost information sources for MVP acceptance. Free regist
 - No broker integration, order placement, position sizing, portfolio control, or automated execution.
 - No investment return guarantee, executable trade instruction, or hidden action semantics.
 - No public, paid, or third-party advisory service without a separate compliance program and explicit authorization.
+- No Telegram / remote chat delivery channel and no unattended VPS deployment (removed from Blueprint and project target by user decision on `2026-12-07`).
 - Research may state attention, confirmation, risk, timing windows, counterarguments, and invalidation conditions.
 - Factual index levels, historical prices, traded volume, turnover, and methodological statistics are allowed. Order prices, order quantities, target positions, allocations, and machine-action instructions are forbidden.
 - The new project's Stage 8 is research evaluation. It is unrelated to the archived ETF project's trading-readiness Stage8 and inherits none of its gates or permissions.
 
 ## 3. Core Chain and Implementation Shape
 
-Raw Evidence -> Normalized Evidence -> Domain Evidence Gate -> Frozen Evidence Bundle -> Claims -> Append-Only Research Ledger -> Publication Guard -> Delivery -> Outcome Evaluation
+Raw Evidence -> Normalized Evidence -> Domain Evidence Gate -> Frozen Evidence Bundle -> Model Research & Review -> Append-Only Research Ledger -> Local Publication Guard -> Local Report Output -> Human Evaluation
 
 Preserve the distinction between fact, unconfirmed lead, inference, scenario, and observed market reaction. Use one modular Python application, SQLite, typed/validated boundary records, and a simple scheduler/CLI. Establish the supported Python version and reproducible dependency lock before adding third-party runtime dependencies. Do not begin with microservices, a distributed queue, a vector database, or a general agent platform.
 
@@ -32,7 +33,7 @@ Construction agents and product research agents are separate. The deployed progr
 - Citation existence is not proof of entailment, source truth, or causation. Semantic review and sampled human assessment remain necessary.
 - Chief Editor may only compose approved claims. New or materially changed claims return for review.
 - Published research records are append-only; corrections create a new record with a supersedes relation.
-- Publication Guard is deterministic. Agents cannot waive it or directly send Telegram messages.
+- Publication Guard is deterministic. Agents cannot waive it or bypass local output safety checks.
 - Source authority and operational quality are separate: Tier A is an accountable primary source for its own disclosure; Tier B is an identified secondary source with provenance; Tier C is an unverified lead. No tier guarantees truth. Conflicts remain visible.
 - Tier C sources cannot independently confirm a fact. Preserve unconfirmed labeling until corroboration satisfies the report's declared evidence policy; citation or entailment checks alone cannot promote a rumor to fact.
 - New sources start with operational quality unknown. Compute availability, correction, freshness, and parse reliability from observed samples; record sample size and avoid invented precision.
@@ -70,8 +71,8 @@ No agent direct merge, direct push to an established protected main, or administ
 
 - Tier A: non-canonical documentation/formatting and isolated fixtures may use protected auto-merge only when explicitly enabled.
 - Tier B: isolated low-risk tooling may use protected auto-merge only with no canonical, schema, runtime, or permission effect.
-- Tier C: blueprint, contracts, policy, schemas, collectors, gates, ledger, model, and Telegram changes require human merge.
-- Tier D: permissions, credentials handling, deployment, and production external side effects additionally require an independent release decision.
+- Tier C: blueprint, contracts, policy, schemas, collectors, gates, ledger, and model changes require human merge.
+- Tier D: permissions, credentials handling, and production external side effects additionally require an independent release decision.
 
 Defaults are human merge and auto-merge disabled. Mixed changes take the stricter tier. Unknown classification escalates. This policy does not require a separate PR for each internal task or review role.
 
@@ -109,7 +110,7 @@ Project capability ceilings: research_only=true; broker_allowed=false; order_exe
 
 Stage 0 effective permissions: external_data_access_allowed=false, scheduled_collection_allowed=false, llm_research_allowed=false, telegram_delivery_allowed=false, vps_deployment_allowed=false, vps_mutation_allowed=false. These restrict the product and operational actions, not authorized construction subagents or read-only development documentation research.
 
-Later contracts may enable collection, research, and private test delivery individually. Production Telegram and VPS require separate release authorization. No stage can authorize trading through an inherited flag.
+Later contracts may enable authorized local collection and model-backed research individually. Telegram delivery and VPS deployment remain permanently disabled and out of scope. No stage can authorize trading through an inherited flag.
 
 ## 7. Stage Plan and Medium Work Packages
 
@@ -121,8 +122,8 @@ Keep Stage 0-9 as capability identifiers. Deliver them through the following med
 | P1 | 1-2 | Tested free-source matrix, capture/normalization, task records, evidence gate, retention and replay |
 | P2 | 3-4 | Market/sector methods, bounded news/event pipeline, calendars and domain validators |
 | P3 | 5-6 | Fixed evaluation criteria, bounded research/rebuttal/editor workflow and cost guard |
-| P4 | 7 plus MVP subset of 8 | Daily three-part report, ledger, corrections, private test delivery, replay/evaluation and MVP acceptance |
-| P5 | remaining 8 and 9 | Longer observation/calibration and separately authorized VPS release; deferred beyond MVP |
+| P4 | 7 plus MVP subset of 8 | Local three-part daily brief over real data and real model, ledger, human evaluation and MVP acceptance |
+| Post-MVP Upgrade | Next-stage blueprint | Redesign overall review/audit logic, market depth, correction workflow and report output architecture |
 
 Code-first sequencing: a reviewed P4C integration package may complete a configurable offline workflow before final model/provider hookup. Authored synthetic scenarios validate engineering only; they do not satisfy live source, genuine model, private delivery or MVP acceptance. Final operational integration still requires concrete rights, configuration and independent release.
 
@@ -172,40 +173,39 @@ Before first research publication, freeze citation/entailment sampling, freshnes
 
 Use bounded roles: researcher, independent counterargument/risk reviewer, and editor. Separate role contexts; at most two research rounds. Pin model/prompt versions, input/output limits, retries, timeout, budget, and failure handling. Same-model agreement is not independent factual verification. Model adapters are configurable and tests run offline; genuine model integration needs an authorized live run. Unavailable credentials or review failure cannot be disguised by a mock report.
 
-### Stage 7: Ledger and Publication
+### Stage 7: Ledger and Local Publication
 
-Persist research_id, bundle_id, claim_ids, stance, counterarguments, invalidation conditions, as_of, model/prompt/method versions before delivery. Deterministic publication checks verify contract, provenance, freshness, required domains, prohibited actions, limits, and correction links.
+Persist research_id, bundle_id, claim_ids, stance, counterarguments, invalidation conditions, as_of, model/prompt/method versions before rendering local outputs. Deterministic publication checks verify contract, provenance, freshness, required domains, prohibited actions, limits, and correction links.
 
-Use durable delivery records with report/part identity. Distinguish queued, sent, failed, and unknown outcome after a timeout. Do not promise exactly-once remote delivery or blindly retry an ambiguous send. Test part ordering, chunking, rate limits, partial failure, and corrections. Telegram is an adapter; Hermes is optional, not a required platform dependency.
+Render clean local Markdown/JSON report outputs deterministically. Remote chat delivery (such as Telegram) is out of scope.
 
-### Stage 8: Outcome Evaluation and Calibration
+### Stage 8: Human Evaluation and Post-MVP Upgrade
 
-MVP includes outcome schema, deterministic evaluation, labeled historical replay, and a quality/error report. Real forward observation is recorded separately with genuine run IDs, time windows, interruptions, and matured outcomes. Later knowledge cannot rewrite prior claims. Long-window calibration is deferred; synthetic/replayed data never count as forward observation or accuracy proof.
+MVP includes structured evaluation samples, deterministic validation, and human verification of the local model-backed daily brief. Linked correction workflows (M3) and long-window evaluation are deferred into the post-MVP blueprint upgrade, which will overhaul the overall audit logic and report output structure.
 
-### Stage 9: Data-Only VPS Release
+### Stage 9: Removed (VPS Deployment & Telegram Delivery)
 
-Deferred beyond research MVP. A: environment and rollback readiness with deployment disabled. B: explicitly authorized shadow VPS, production Telegram disabled. Observe 10-15 actual trading days with truthful runtime, interruptions, source health, and report quality. C: independent release review and explicit production informational-delivery authorization. This proves operational readiness within its sample, not predictive profitability. Broker, orders, and portfolio control remain forbidden.
+Removed from this Blueprint and project target by user decision on `2026-12-07`. Unattended VPS hosting and remote Telegram delivery are no longer planned deliverables.
 
 ## 8. MVP Reports and Acceptance
 
-MVP implements daily_brief and correction. One logical daily_brief has three ordered parts: (1) sourced news and upcoming events, (2) indices and available flow/turnover context, (3) sectors, impact hypotheses, counterarguments, and invalidation conditions. Render locally without credentials; private test Telegram delivery requires P4 permission and a user-designated destination.
+MVP implements the local `daily_brief` pipeline (with linked `correction` deferred to the post-MVP upgrade). One logical `daily_brief` produces a clean, template-compliant local Chinese report covering sourced news, verified A-share daily index performance and macro context, and model-backed analytical review with counterarguments, invalidation conditions, and evidence boundaries.
 
-Overnight, standalone premarket/intraday/midday/close, and weekly automated products are deferred. Each part links report identity, coverage/as_of, sources, limitations, and correction identity. Empty material-news days say so; never invent content to fill a quota.
+Overnight, standalone premarket/intraday/midday/close, weekly automated products, Telegram delivery, and VPS deployment are out of scope. Empty material-news days say so; never invent content to fill a quota.
 
 Research MVP acceptance requires all of the following:
 
-1. Clean-environment installation with a pinned dependency lock and documented commands. Offline synthetic/permitted replay runs without API keys; runs and output are labeled accurately.
-2. Live-verify all three required A-share indices and at least one permitted primary news/disclosure or official event source. KOSPI and SP500 are optional background and do not enter the required denominator. Retain evidence of at least three dated end-to-end live research runs; report failures, missing domains, and exact observation dates. This is an integration sample, not statistical validation. Historical five-index receipts and their denominators remain historical, not rewritten or counted as new-profile evidence.
-3. Demonstrate deduplication, sourced upcoming events, sector mapping, transparent rotation/turnover methods, and the real-or-unavailable flow path. A recorded empty event day is valid; a test fixture does not prove live event discovery.
-4. Demonstrate actual model-backed research/review/editing, bounded rounds and cost accounting, and evidence-linked output. A stubbed model only satisfies offline tests, never live integration.
-5. All published substantive claims have valid evidence links. Audit at least 20 sampled claims, or all if fewer, for actual evidence support; publish counts/findings and resolve material unsupported claims. Do not report a quality percentage without the sample and method.
-6. Produce the local three-part report, one authorized private Telegram test, and a linked correction. Verify partial/ambiguous delivery handling; no production scheduling or VPS claim is required.
-7. Negative tests cover missing/stale/conflicting/future evidence, Tier-C-only confirmation rejection, missing validators, source failure, budget exhaustion, injection attempts, unsupported claims, forbidden trade instructions, duplicate/partial delivery, and immutable corrections. CI runs offline and does not depend on third-party availability.
-8. GitHub deliverables include readable architecture, setup, tests/CI, licensed/synthetic fixtures, real sanitized run summaries, sample reports, methodology/limitations, and accurate development provenance, including AI assistance. Exclude secrets, proprietary payloads, and unrestricted copying of source news.
-9. Independent Reviewer and Release Checker accept the final evidence; CI passes and the PR is human-merged. State separately reports MVP, live observation, and VPS status. Historical replay cannot close a live-observation gate.
+1. Clean-environment installation with a pinned dependency lock and documented commands. Offline tests and previews run without API keys; runs and output are labeled accurately.
+2. Live-verify the required A-share daily index closes and primary news/macro sources; report failures, missing domains, and exact observation dates honestly.
+3. Run the complete local pipeline end-to-end with a real model (such as DeepSeek or Gemini), bounded cost/call accounting, Red Line 2 outbound privacy filtering, and deterministic safety checks against forbidden trade instructions. A stubbed model only satisfies offline tests, never live integration.
+4. Keep structured evidence traceability in local private artifacts while rendering a clean, accurate, template-compliant human-facing daily brief grounded in the verified data sources and daily bars.
+5. Human review verifies and accepts the real-data + real-model daily brief, with verdicts and polish notes recorded locally.
+6. Negative tests cover missing/stale/conflicting/future evidence, source failure, budget exhaustion, injection attempts, unsupported claims, forbidden trade instructions, and immutable records. CI runs offline and does not depend on third-party availability.
+7. GitHub deliverables include readable architecture, setup, tests/CI, licensed/synthetic fixtures, sanitized run summaries, methodology/limitations, and accurate development provenance. Exclude secrets, proprietary payloads, and unrestricted copying of source news.
+8. Independent review and exact-head offline CI pass, and the PR is human-merged.
 
 ## 9. Cadence, Completion, and Change Control
 
-Target reviewable medium work packages. A 25-40 minute interval is a checkpoint, not a hard time guarantee or automatic PR boundary. Estimate remaining work from completed packages and unresolved external dependencies; retire the unvalidated 28-38 hour total.
+Target reviewable medium work packages. A 25-40 minute interval is a checkpoint, not a hard time guarantee or automatic PR boundary. Estimate remaining work from completed packages and unresolved external dependencies.
 
-The first target is research_mvp_complete, not full_blueprint_complete. Long-window Stage 8 observation and Stage 9 release may remain explicitly deferred. No completion status proves predictive value, authorizes advisory services, or grants trading permission. Blueprint changes stay in this file and Git history, with scope decisions and progress in canonical state and the construction log.
+The MVP target (`research_mvp_complete`) is reached once the complete local real-data + real-model daily brief pipeline is verified, accepted by the user, and minor output/template defects are closed. After MVP closeout, work proceeds to the post-MVP blueprint upgrade covering overall review/audit logic and report output architecture. No completion status proves predictive value, authorizes advisory services, or grants trading permission. Blueprint changes stay in this file and Git history, with scope decisions and progress in `project-state/DELIVERY_STATUS.md`.

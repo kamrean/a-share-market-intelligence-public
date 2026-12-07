@@ -7,24 +7,28 @@ Before planning or proposing any work package, always read
 deferred items, real run evidence, and abandoned routes. Do not duplicate
 dynamic stage state here.
 
-- **Long-Term North Star**: Deliver a real, evidence-linked, correction-capable
-  A-share research daily brief on schedule to the user's phone for **10
-  consecutive trading days**. Faults and corrections observed during acceptance
-  must be recorded honestly rather than resetting the window to chase zero
-  errors; detecting, disclosing, correcting, and recovering from errors is part
-  of product acceptance.
+- **MVP Target (North Star)**: Run the complete local research pipeline
+  end-to-end over verified market daily bars and primary news with a real LLM,
+  producing a concise, accurate, template-compliant Chinese A-share research
+  daily brief with grounded analytical review. Once minor MVP polish items are
+  closed, advance to the post-MVP blueprint upgrade covering overall review
+  logic, data depth, and output redesign.
 - **Permanent Non-Goals**: Never build brokerage integration, order placement,
   position sizing, portfolio control, executable trade signals, or automated
-  trading. Do not build extra governance management systems, custom state
-  machines, or heavy automation frameworks beyond lightweight Markdown records
-  and existing tests.
+  trading. Unattended **VPS deployment** and **Telegram phone delivery** are
+  permanently removed from this project's target and blueprint (user decision,
+  `2026-12-07`). Do not build extra governance management systems, custom
+  state machines, or heavy automation frameworks beyond lightweight Markdown
+  records and existing tests.
 - **Red Line 1 (Evidence Integrity)**: Every verifiable substantive factual
-  claim must bind to valid, legal, traceable evidence IDs. Referencing
-  still-valid historical evidence across days is permitted. Clearly distinguish
-  facts, analysis, and hypotheses; never present unproven causality as fact.
-  Data without official comparison (such as `NOT_COMPARED`) is not treated as
-  erroneous by default, but its status must remain explicit and its report use
-  must remain restricted. Never fabricate, zero-fill, or present synthetic
+  claim must bind to valid, legal, traceable evidence IDs in the structured
+  private artifacts (while human-facing rendered Markdown briefs follow the
+  user's clean display template without raw inline ID clutter once cleaned up).
+  Referencing still-valid historical evidence across days is permitted. Clearly
+  distinguish facts, analysis, and hypotheses; never present unproven causality
+  as fact. Data without official comparison (such as `NOT_COMPARED`) is not
+  treated as erroneous by default, but its status must remain honest in
+  structured receipts. Never fabricate, zero-fill, or present synthetic
   fixtures as live observations.
 - **Red Line 2 (Authorization & Safety)**: Never bypass data-use rights,
   read-only non-trading boundaries, or security controls. Keep API keys,
@@ -43,18 +47,16 @@ dynamic stage state here.
 1. **M1**: Obtain lawful, verifiable real A-share core data (benchmarks and
    primary news), explicitly distinguishing interface connectivity,
    `LIVE_FETCHED`, accuracy verification (`LIVE_VERIFIED`), and user acceptance.
-2. **M2**: Generate the first local three-part A-share daily brief using real
-   data and a real model, with human verification of substantive claims and
-   recorded evaluation samples/failures.
-3. **M3**: Validate missing/conflicting/error handling and linked corrections
-   (distinguishing controlled correction drills from real market corrections).
-4. **M4**: Deliver a real daily brief and linked correction to the user's
-   private phone channel (Telegram).
-5. **M5**: Deploy to an authorized VPS for unattended scheduled operation.
-6. **M6**: Complete **10 consecutive trading days** of real operation on phone
-   delivery, recording timeliness, omissions, outages, and correction latency.
-7. **M7**: Run targeted prompt, data, and event-tracking improvements grounded
-   in observed real-run failure records.
+2. **M2 (Core MVP Acceptance)**: Run the complete local real-data + real-model
+   pipeline and produce a locally rendered, accurate, template-compliant A-share
+   research daily brief grounded in daily market data and primary news, passing
+   human verification with recorded evaluation samples.
+3. **M3 (Deferred to Post-MVP Upgrade)**: Systematic error handling and linked
+   corrections (`supersedes`) on real briefs; explicitly deferred by user
+   decision (`2026-12-07`) until the post-MVP blueprint upgrade.
+4. **Post-MVP Blueprint Upgrade**: After closing minor MVP formatting and
+   correctness polish items, redesign the overall review/verification logic,
+   data coverage, and report output architecture.
 
 ## Historical P4FIRSTDATA Package (Closed)
 
