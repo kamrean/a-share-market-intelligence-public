@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from market_intelligence import (
     research,
@@ -1023,8 +1024,9 @@ class V2OrchestratorTest(unittest.TestCase):
         self.assertEqual(rc_err, 1)
 
         # Live transport=None without allow_network raises network_opt_in_required;
-        # Missing DEEPSEEK_API_KEY with allow_network returns blocked_missing_key (0 POSTs).
-        with self.assertRaises(Invalid):
+        # CI/GITHUB_ACTIONS/SSLKEYLOGFILE raise explicit live-env errors;
+        # Non-CI environment missing DEEPSEEK_API_KEY returns blocked_missing_key (0 POSTs).
+        with self.assertRaisesRegex(Invalid, "^network_opt_in_required$"):
             v2_review.run_stage4_pipeline(
                 market_db_path=self.m_db,
                 event_db_path=self.e_db,
@@ -1038,8 +1040,31 @@ class V2OrchestratorTest(unittest.TestCase):
                 allow_network=False,
             )
 
-        old_key = os.environ.pop("DEEPSEEK_API_KEY", None)
-        try:
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("DEEPSEEK_API_KEY", "CI", "GITHUB_ACTIONS", "SSLKEYLOGFILE")
+        }
+        with patch.dict(os.environ, clean_env, clear=True):
+            for flag, reason in (
+                ("CI", "ci_runtime_forbidden"),
+                ("GITHUB_ACTIONS", "ci_runtime_forbidden"),
+                ("SSLKEYLOGFILE", "tls_key_logging_forbidden"),
+            ):
+                with patch.dict(os.environ, {flag: "true"}, clear=False):
+                    with self.assertRaisesRegex(Invalid, f"^{reason}$"):
+                        v2_review.run_stage4_pipeline(
+                            market_db_path=self.m_db,
+                            event_db_path=self.e_db,
+                            calendar=self.cal,
+                            policy=_build_policy(),
+                            budget_db_path=self.b_db,
+                            trade_date=self.trade_date,
+                            as_of_utc=self.as_of_utc,
+                            run_id=f"live-env-{flag.lower()}",
+                            transport=None,
+                            allow_network=True,
+                        )
             r_nokey = v2_review.run_stage4_pipeline(
                 market_db_path=self.m_db,
                 event_db_path=self.e_db,
@@ -1053,9 +1078,6 @@ class V2OrchestratorTest(unittest.TestCase):
                 allow_network=True,
             )
             self.assertEqual(r_nokey["execution_mode"], "blocked_missing_key")
-        finally:
-            if old_key is not None:
-                os.environ["DEEPSEEK_API_KEY"] = old_key
 
 
 if __name__ == "__main__":
