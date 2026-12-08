@@ -8,7 +8,7 @@ from datetime import date, timedelta
 import json
 from pathlib import Path
 import sqlite3
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 import uuid
 
 from .models import Invalid, instant, stamp, text, utc_now
@@ -17,13 +17,13 @@ from .v2_contracts import V2Contract, load_v2_contract
 from .v2_event_ingest import SHANGHAI_TZ, NormalizedEventCandidate
 
 APPLICATION_ID = 0x56324532  # "V2E2"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DATABASE_LIMIT = 2400 * 4096
 
 ALLOWED_FINAL_STATUSES = frozenset({"confirmed", "cancelled"})
 ALLOWED_RESOLVE_IMPACTS = frozenset({"high", "medium", "low"})
 
-SCHEMA = f"""
+_BASE_SCHEMA_SQL = """
 CREATE TABLE v2_events (
     event_id TEXT PRIMARY KEY,
     canonical_key TEXT UNIQUE NOT NULL,
@@ -115,6 +115,47 @@ CREATE TABLE v2_cold_archive (
     archived_at TEXT NOT NULL
 );
 CREATE INDEX idx_v2_archive_key ON v2_cold_archive(canonical_key);
+""".strip()
+
+_BRIEF_PUBLICATIONS_TABLE_SQL = """
+CREATE TABLE v2_brief_publications (
+    run_id TEXT PRIMARY KEY,
+    trade_date TEXT NOT NULL,
+    as_of_utc TEXT NOT NULL,
+    taxonomy_version TEXT NOT NULL,
+    contract_version TEXT NOT NULL,
+    execution_mode TEXT NOT NULL,
+    input_fingerprint TEXT NOT NULL,
+    stage4_fingerprint TEXT NOT NULL,
+    markdown_sha256 TEXT NOT NULL,
+    private_json_sha256 TEXT NOT NULL,
+    eval_json_sha256 TEXT NOT NULL,
+    markdown_path TEXT NOT NULL,
+    private_json_path TEXT NOT NULL,
+    eval_json_path TEXT NOT NULL,
+    markdown_snapshot TEXT NOT NULL,
+    acked_reminders_json TEXT NOT NULL,
+    referenced_event_ids_json TEXT NOT NULL,
+    published_at TEXT NOT NULL
+)
+""".strip()
+
+_BRIEF_PUBLICATIONS_INDEX_SQL = (
+    "CREATE INDEX idx_v2_brief_pub_date ON v2_brief_publications(trade_date, published_at)"
+)
+
+SCHEMA_V1 = f"""
+{_BASE_SCHEMA_SQL}
+
+PRAGMA user_version=1;
+PRAGMA application_id={APPLICATION_ID};
+"""
+
+SCHEMA = f"""
+{_BASE_SCHEMA_SQL}
+
+{_BRIEF_PUBLICATIONS_TABLE_SQL};
+{_BRIEF_PUBLICATIONS_INDEX_SQL};
 
 PRAGMA user_version={SCHEMA_VERSION};
 PRAGMA application_id={APPLICATION_ID};
@@ -221,28 +262,39 @@ def _schema_signature(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:
     ).fetchall()
 
 
-def _verify_existing_db(path: Path) -> bool:
+def _verify_existing_db(path: Path) -> int:
     if not path.exists() or path.stat().st_size == 0:
-        return False
+        return 0
     sidecars = [Path(str(path) + suffix) for suffix in ("-journal", "-wal", "-shm")]
     if sum(p.stat().st_size for p in (path, *sidecars) if p.exists()) > STORE_LIMIT:
         raise Invalid("store size limit")
     try:
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as existing:
-            if (
-                existing.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION
-                or existing.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
-            ):
+            user_ver = existing.execute("PRAGMA user_version").fetchone()[0]
+            app_id = existing.execute("PRAGMA application_id").fetchone()[0]
+            if app_id != APPLICATION_ID or user_ver not in (1, SCHEMA_VERSION):
                 raise Invalid("unrelated or unsupported existing v2 event database")
+            ref_sql = SCHEMA_V1 if user_ver == 1 else SCHEMA
             with closing(sqlite3.connect(":memory:")) as ref:
-                ref.executescript(SCHEMA)
+                ref.executescript(ref_sql)
                 if _schema_signature(existing) != _schema_signature(ref):
                     raise Invalid("existing v2 event store schema mismatch")
             if existing.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise Invalid("existing v2 event store integrity failure")
+            return int(user_ver)
     except sqlite3.Error as exc:
         raise Invalid("existing v2 event database cannot be safely opened") from exc
-    return True
+
+
+class ReminderConflictError(Invalid):
+    """Raised when one or more reminders were already acked by another run_id."""
+
+    def __init__(self, conflicting_event_ids: Sequence[str], detail: str = ""):
+        self.conflicting_event_ids = tuple(sorted(set(str(x) for x in conflicting_event_ids)))
+        msg = "reminder_conflict_with_other_run:" + ",".join(self.conflicting_event_ids)
+        if detail:
+            msg = f"{msg}:{detail}"
+        super().__init__(msg)
 
 
 def _merge_impact_level(old_level: str, new_level: str) -> str:
@@ -258,7 +310,7 @@ class V2EventStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.path.exists() and self.path.stat().st_size > DATABASE_LIMIT:
             raise Invalid("store size limit")
-        exists = _verify_existing_db(self.path)
+        existing_version = _verify_existing_db(self.path)
         self.contract = contract if contract is not None else load_v2_contract()
         self.cooldown_days = int(self.contract.events_and_archive["cooldown_calendar_days"])
         self.max_awaiting_trading_days = int(
@@ -273,8 +325,20 @@ class V2EventStore:
             raise Invalid("unsupported SQLite page size")
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA max_page_count=2400")
-        if not exists:
+        if existing_version == 0:
             self.db.executescript(SCHEMA)
+        elif existing_version == 1:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                self.db.execute(_BRIEF_PUBLICATIONS_TABLE_SQL)
+                self.db.execute(_BRIEF_PUBLICATIONS_INDEX_SQL)
+                self.db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                self.db.execute("COMMIT")
+            except Exception:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                self.close()
+                raise
 
     def close(self) -> None:
         self.db.close()
@@ -748,6 +812,73 @@ class V2EventStore:
             "overdue_pending_lifecycle": overdue_pending_lifecycle,
         }
 
+    def _ack_reminder_in_tx(
+        self,
+        event_id: str,
+        revision: int,
+        broadcast_date: str,
+        run_id: str,
+        *,
+        reminder_key: str,
+        trigger_reasons: Sequence[str],
+        now_iso: str,
+    ) -> dict[str, Any]:
+        ev = self.db.execute(
+            "SELECT event_id, revision FROM v2_events WHERE event_id = ?",
+            (event_id,),
+        ).fetchone()
+        if ev is None:
+            raise Invalid(f"unknown_event_id:{event_id}")
+        if int(ev["revision"]) != revision:
+            raise Invalid(f"stale_revision_for_ack:{revision}!={ev['revision']}")
+
+        existing = self.db.execute(
+            """
+            SELECT ack_id, broadcast_date, reminder_key, run_id
+            FROM v2_event_reminder_acks
+            WHERE event_id = ? AND revision = ? AND (broadcast_date = ? OR reminder_key = ?)
+            """,
+            (event_id, revision, broadcast_date, reminder_key),
+        ).fetchone()
+        if existing is not None:
+            return {
+                "status": "IDEMPOTENT_SKIP",
+                "written": False,
+                "ack_id": existing["ack_id"],
+                "existing_run_id": existing["run_id"],
+                "event_id": event_id,
+                "revision": revision,
+                "broadcast_date": existing["broadcast_date"],
+                "reminder_key": existing["reminder_key"],
+            }
+
+        cur = self.db.execute(
+            """
+            INSERT INTO v2_event_reminder_acks (
+                event_id, revision, broadcast_date, reminder_key,
+                run_id, trigger_reasons_json, acked_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                event_id,
+                revision,
+                broadcast_date,
+                reminder_key,
+                run_id,
+                json.dumps(list(trigger_reasons), ensure_ascii=False),
+                now_iso,
+            ),
+        )
+        return {
+            "status": "ACKED",
+            "written": True,
+            "ack_id": cur.lastrowid,
+            "event_id": event_id,
+            "revision": revision,
+            "broadcast_date": broadcast_date,
+            "reminder_key": reminder_key,
+        }
+
     def ack_reminder(
         self,
         event_id: str,
@@ -769,65 +900,39 @@ class V2EventStore:
 
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            ev = self.db.execute(
-                "SELECT event_id, revision FROM v2_events WHERE event_id = ?",
-                (event_id,),
-            ).fetchone()
-            if ev is None:
-                raise Invalid(f"unknown_event_id:{event_id}")
-            if int(ev["revision"]) != revision:
-                raise Invalid(f"stale_revision_for_ack:{revision}!={ev['revision']}")
-
-            existing = self.db.execute(
-                """
-                SELECT ack_id, broadcast_date, reminder_key
-                FROM v2_event_reminder_acks
-                WHERE event_id = ? AND revision = ? AND (broadcast_date = ? OR reminder_key = ?)
-                """,
-                (event_id, revision, broadcast_date, r_key),
-            ).fetchone()
-            if existing is not None:
-                self.db.execute("ROLLBACK")
-                return {
-                    "status": "IDEMPOTENT_SKIP",
-                    "written": False,
-                    "ack_id": existing["ack_id"],
-                    "event_id": event_id,
-                    "revision": revision,
-                    "broadcast_date": existing["broadcast_date"],
-                }
-
-            cur = self.db.execute(
-                """
-                INSERT INTO v2_event_reminder_acks (
-                    event_id, revision, broadcast_date, reminder_key,
-                    run_id, trigger_reasons_json, acked_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    event_id,
-                    revision,
-                    broadcast_date,
-                    r_key,
-                    run_id,
-                    json.dumps(list(trigger_reasons), ensure_ascii=False),
-                    now_iso,
-                ),
+            res = self._ack_reminder_in_tx(
+                event_id,
+                revision,
+                broadcast_date,
+                run_id,
+                reminder_key=r_key,
+                trigger_reasons=trigger_reasons,
+                now_iso=now_iso,
             )
+            if not res["written"]:
+                self.db.execute("ROLLBACK")
+                res.pop("existing_run_id", None)
+                res.pop("reminder_key", None)
+                return res
             self.db.execute("COMMIT")
-            return {
-                "status": "ACKED",
-                "written": True,
-                "ack_id": cur.lastrowid,
-                "event_id": event_id,
-                "revision": revision,
-                "broadcast_date": broadcast_date,
-                "reminder_key": r_key,
-            }
+            return res
         except Exception:
             if self.db.in_transaction:
                 self.db.execute("ROLLBACK")
             raise
+
+    def _mark_event_referenced_in_tx(self, event_id: str, run_id: str, now_iso: str) -> dict[str, Any]:
+        row = self.db.execute("SELECT * FROM v2_events WHERE event_id = ?", (event_id,)).fetchone()
+        if row is None:
+            raise Invalid(f"unknown_event_id:{event_id}")
+        refs = json.loads(row["referenced_run_ids_json"])
+        if run_id not in refs:
+            refs.append(run_id)
+            self.db.execute(
+                "UPDATE v2_events SET referenced_run_ids_json = ?, last_updated_at = ? WHERE event_id = ?",
+                (json.dumps(refs, ensure_ascii=False), now_iso, event_id),
+            )
+        return {"event_id": event_id, "referenced_run_ids": refs}
 
     def mark_event_referenced(self, event_id: str, run_id: str) -> dict[str, Any]:
         """Bind a historical brief/decision run_id so pruning preserves archive provenance."""
@@ -837,18 +942,257 @@ class V2EventStore:
 
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            row = self.db.execute("SELECT * FROM v2_events WHERE event_id = ?", (event_id,)).fetchone()
-            if row is None:
-                raise Invalid(f"unknown_event_id:{event_id}")
-            refs = json.loads(row["referenced_run_ids_json"])
-            if run_id not in refs:
-                refs.append(run_id)
-                self.db.execute(
-                    "UPDATE v2_events SET referenced_run_ids_json = ?, last_updated_at = ? WHERE event_id = ?",
-                    (json.dumps(refs, ensure_ascii=False), now_iso, event_id),
-                )
+            res = self._mark_event_referenced_in_tx(event_id, run_id, now_iso)
             self.db.execute("COMMIT")
-            return {"event_id": event_id, "referenced_run_ids": refs}
+            return res
+        except Exception:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+
+    @staticmethod
+    def _row_to_publication_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "run_id": row["run_id"],
+            "trade_date": row["trade_date"],
+            "as_of_utc": row["as_of_utc"],
+            "taxonomy_version": row["taxonomy_version"],
+            "contract_version": row["contract_version"],
+            "execution_mode": row["execution_mode"],
+            "input_fingerprint": row["input_fingerprint"],
+            "stage4_fingerprint": row["stage4_fingerprint"],
+            "markdown_sha256": row["markdown_sha256"],
+            "private_json_sha256": row["private_json_sha256"],
+            "eval_json_sha256": row["eval_json_sha256"],
+            "markdown_path": row["markdown_path"],
+            "private_json_path": row["private_json_path"],
+            "eval_json_path": row["eval_json_path"],
+            "markdown_snapshot": row["markdown_snapshot"],
+            "acked_reminders": json.loads(row["acked_reminders_json"]),
+            "referenced_event_ids": json.loads(row["referenced_event_ids_json"]),
+            "published_at": row["published_at"],
+        }
+
+    def get_brief_publication(self, run_id: str) -> dict[str, Any] | None:
+        """Read-only lookup of a committed Stage 5 publication record by run_id."""
+        text(run_id, "run_id", 120)
+        row = self.db.execute(
+            "SELECT * FROM v2_brief_publications WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+        return self._row_to_publication_dict(row) if row is not None else None
+
+    def list_brief_publications(self, trade_date: str | None = None) -> list[dict[str, Any]]:
+        """List committed Stage 5 publications ordered chronologically."""
+        if trade_date is not None:
+            _parse_date(trade_date, "trade_date")
+            rows = self.db.execute(
+                "SELECT * FROM v2_brief_publications WHERE trade_date = ? ORDER BY published_at ASC, run_id ASC",
+                (trade_date,),
+            ).fetchall()
+        else:
+            rows = self.db.execute(
+                "SELECT * FROM v2_brief_publications ORDER BY published_at ASC, run_id ASC"
+            ).fetchall()
+        return [self._row_to_publication_dict(r) for r in rows]
+
+    def commit_brief_publication(
+        self,
+        *,
+        run_id: str,
+        trade_date: str,
+        as_of_utc: str,
+        taxonomy_version: str,
+        contract_version: str,
+        execution_mode: str,
+        input_fingerprint: str,
+        stage4_fingerprint: str,
+        markdown_sha256: str,
+        private_json_sha256: str,
+        eval_json_sha256: str,
+        markdown_path: str,
+        private_json_path: str,
+        eval_json_path: str,
+        markdown_snapshot: str,
+        reminders_to_ack: Sequence[dict[str, Any]] = (),
+        referenced_event_ids: Sequence[str] = (),
+        fault_hook: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        """Atomically record brief publication, referenced events, and reminder ACKs in one S2 transaction."""
+        clean_run_id = text(run_id, "run_id", 120)
+        _parse_date(trade_date, "trade_date")
+        clean_as_of = stamp(instant(as_of_utc))
+        clean_tax = text(taxonomy_version, "taxonomy_version", 80)
+        clean_con = text(contract_version, "contract_version", 40)
+        clean_mode = text(execution_mode, "execution_mode", 64)
+        clean_in_fp = text(input_fingerprint, "input_fingerprint", 128)
+        clean_s4_fp = text(stage4_fingerprint, "stage4_fingerprint", 128)
+        clean_md_sha = text(markdown_sha256, "markdown_sha256", 128)
+        clean_json_sha = text(private_json_sha256, "private_json_sha256", 128)
+        clean_eval_sha = text(eval_json_sha256, "eval_json_sha256", 128)
+        clean_md_path = text(markdown_path, "markdown_path", 512)
+        clean_json_path = text(private_json_path, "private_json_path", 512)
+        clean_eval_path = text(eval_json_path, "eval_json_path", 512)
+        clean_md = text(markdown_snapshot, "markdown_snapshot", 65536)
+
+        norm_reminders: list[dict[str, Any]] = []
+        seen_rem_keys: set[tuple[str, int, str]] = set()
+        for item in reminders_to_ack:
+            if not isinstance(item, dict):
+                raise Invalid("reminder_ack_item_must_be_object")
+            eid = text(item.get("event_id"), "event_id", 80)
+            rev = item.get("revision")
+            if type(rev) is not int or rev < 1:
+                raise Invalid("invalid_revision")
+            bd = _parse_date(item.get("broadcast_date", trade_date), "broadcast_date").isoformat()
+            r_key = text(item.get("reminder_key") or f"{bd}:{clean_run_id}", "reminder_key", 160)
+            reasons = list(item.get("trigger_reasons", ()))
+            uniq = (eid, rev, bd)
+            if uniq in seen_rem_keys:
+                raise Invalid(f"duplicate_reminder_in_batch:{eid}:{rev}:{bd}")
+            seen_rem_keys.add(uniq)
+            norm_reminders.append(
+                {
+                    "event_id": eid,
+                    "revision": rev,
+                    "broadcast_date": bd,
+                    "reminder_key": r_key,
+                    "trigger_reasons": reasons,
+                }
+            )
+
+        norm_refs = sorted({text(eid, "event_id", 80) for eid in referenced_event_ids})
+        now_iso = stamp(utc_now())
+
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            existing_pub = self.db.execute(
+                "SELECT * FROM v2_brief_publications WHERE run_id = ?",
+                (clean_run_id,),
+            ).fetchone()
+            if existing_pub is not None:
+                matches = (
+                    existing_pub["trade_date"] == trade_date
+                    and existing_pub["as_of_utc"] == clean_as_of
+                    and existing_pub["taxonomy_version"] == clean_tax
+                    and existing_pub["contract_version"] == clean_con
+                    and existing_pub["execution_mode"] == clean_mode
+                    and existing_pub["input_fingerprint"] == clean_in_fp
+                    and existing_pub["stage4_fingerprint"] == clean_s4_fp
+                    and existing_pub["markdown_sha256"] == clean_md_sha
+                    and existing_pub["private_json_sha256"] == clean_json_sha
+                )
+                self.db.execute("ROLLBACK")
+                if not matches:
+                    raise Invalid("run_id_conflict_payload_mismatch")
+                return {
+                    "status": "IDEMPOTENT_REPLAY",
+                    "committed": False,
+                    "publication": self._row_to_publication_dict(existing_pub),
+                }
+
+            conflicting_eids: list[str] = []
+            for rem in norm_reminders:
+                ev = self.db.execute(
+                    "SELECT event_id, revision FROM v2_events WHERE event_id = ?",
+                    (rem["event_id"],),
+                ).fetchone()
+                if ev is None:
+                    raise Invalid(f"unknown_event_id:{rem['event_id']}")
+                if int(ev["revision"]) != rem["revision"]:
+                    raise Invalid(f"stale_revision_for_ack:{rem['revision']}!={ev['revision']}")
+                conflict_row = self.db.execute(
+                    """
+                    SELECT ack_id, run_id
+                    FROM v2_event_reminder_acks
+                    WHERE event_id = ? AND revision = ? AND (broadcast_date = ? OR reminder_key = ?)
+                    """,
+                    (rem["event_id"], rem["revision"], rem["broadcast_date"], rem["reminder_key"]),
+                ).fetchone()
+                if conflict_row is not None and conflict_row["run_id"] != clean_run_id:
+                    conflicting_eids.append(rem["event_id"])
+
+            if conflicting_eids:
+                self.db.execute("ROLLBACK")
+                raise ReminderConflictError(conflicting_eids)
+
+            for eid in norm_refs:
+                self._mark_event_referenced_in_tx(eid, clean_run_id, now_iso)
+            if fault_hook is not None:
+                fault_hook("after_refs")
+
+            acked_summary: list[dict[str, Any]] = []
+            for idx, rem in enumerate(norm_reminders):
+                res = self._ack_reminder_in_tx(
+                    rem["event_id"],
+                    rem["revision"],
+                    rem["broadcast_date"],
+                    clean_run_id,
+                    reminder_key=rem["reminder_key"],
+                    trigger_reasons=rem["trigger_reasons"],
+                    now_iso=now_iso,
+                )
+                acked_summary.append(
+                    {
+                        "event_id": rem["event_id"],
+                        "revision": rem["revision"],
+                        "broadcast_date": rem["broadcast_date"],
+                        "reminder_key": rem["reminder_key"],
+                        "trigger_reasons": rem["trigger_reasons"],
+                        "ack_id": res["ack_id"],
+                    }
+                )
+                if idx == 0 and len(norm_reminders) > 1 and fault_hook is not None:
+                    fault_hook("between_reminder_acks")
+
+            self.db.execute(
+                """
+                INSERT INTO v2_brief_publications (
+                    run_id, trade_date, as_of_utc, taxonomy_version, contract_version,
+                    execution_mode, input_fingerprint, stage4_fingerprint,
+                    markdown_sha256, private_json_sha256, eval_json_sha256,
+                    markdown_path, private_json_path, eval_json_path,
+                    markdown_snapshot, acked_reminders_json, referenced_event_ids_json, published_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_run_id,
+                    trade_date,
+                    clean_as_of,
+                    clean_tax,
+                    clean_con,
+                    clean_mode,
+                    clean_in_fp,
+                    clean_s4_fp,
+                    clean_md_sha,
+                    clean_json_sha,
+                    clean_eval_sha,
+                    clean_md_path,
+                    clean_json_path,
+                    clean_eval_path,
+                    clean_md,
+                    json.dumps(acked_summary, ensure_ascii=False),
+                    json.dumps(norm_refs, ensure_ascii=False),
+                    now_iso,
+                ),
+            )
+            if fault_hook is not None:
+                fault_hook("before_commit")
+
+            self.db.execute("COMMIT")
+            if fault_hook is not None:
+                fault_hook("after_commit_before_return")
+
+            pub_row = self.db.execute(
+                "SELECT * FROM v2_brief_publications WHERE run_id = ?",
+                (clean_run_id,),
+            ).fetchone()
+            assert pub_row is not None
+            return {
+                "status": "COMMITTED",
+                "committed": True,
+                "publication": self._row_to_publication_dict(pub_row),
+            }
         except Exception:
             if self.db.in_transaction:
                 self.db.execute("ROLLBACK")
