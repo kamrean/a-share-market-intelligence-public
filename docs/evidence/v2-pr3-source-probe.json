@@ -1,0 +1,106 @@
+{
+  "event_ingest_summary": {
+    "created_events": 60,
+    "merged_evidence": 0
+  },
+  "llm_calls_executed": 0,
+  "market_candidates": {
+    "eastmoney_market_board": {
+      "benchmark_count": 0,
+      "duplicate_sw_collisions": 0,
+      "failure_code": "http_redirect_302",
+      "has_benchmark_closes": false,
+      "has_explicit_unit": false,
+      "has_full_market_turnover": false,
+      "has_sector_turnover": false,
+      "http_status": 302,
+      "mapped_unique_sw_sectors": 0,
+      "qualified_for_v2": false,
+      "status": "TRANSPORT_FAILED",
+      "total_raw_sectors": 0,
+      "trade_date": null,
+      "unmapped_sectors_count": 0
+    },
+    "swsresearch_sw_l1": {
+      "benchmark_count": 0,
+      "duplicate_sw_collisions": 0,
+      "failure_code": "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1010)",
+      "has_benchmark_closes": false,
+      "has_explicit_unit": false,
+      "has_full_market_turnover": false,
+      "has_sector_turnover": false,
+      "http_status": null,
+      "mapped_unique_sw_sectors": 0,
+      "qualified_for_v2": false,
+      "status": "TRANSPORT_FAILED",
+      "total_raw_sectors": 0,
+      "trade_date": null,
+      "unmapped_sectors_count": 0
+    }
+  },
+  "max_total_requests": 10,
+  "new_news_sources": {
+    "eastmoney_fast_news": {
+      "accepted_count": 20,
+      "failure_code": null,
+      "http_status": 200,
+      "raw_item_count": 20,
+      "rejected_count": 0,
+      "status": "PARSED",
+      "timing_precision_counts": {
+        "date_range": 3,
+        "deadline": 0,
+        "exact_day": 8,
+        "unresolved": 9
+      }
+    },
+    "sina_7x24_finance": {
+      "accepted_count": 20,
+      "failure_code": null,
+      "http_status": 200,
+      "raw_item_count": 20,
+      "rejected_count": 0,
+      "status": "PARSED",
+      "timing_precision_counts": {
+        "date_range": 3,
+        "deadline": 1,
+        "exact_day": 5,
+        "unresolved": 11
+      }
+    },
+    "wallstreetcn_lives": {
+      "accepted_count": 20,
+      "failure_code": null,
+      "http_status": 200,
+      "raw_item_count": 20,
+      "rejected_count": 0,
+      "status": "PARSED",
+      "timing_precision_counts": {
+        "date_range": 2,
+        "deadline": 3,
+        "exact_day": 6,
+        "unresolved": 9
+      }
+    }
+  },
+  "observed_at_utc": "2026-12-08T00:20:24.522974Z",
+  "operation_id": "v2-pr3-source-probe-v1",
+  "requested_date": "2026-12-08",
+  "schema_version": 1,
+  "stop_loss_evaluation": {
+    "market_fallback_route": "local_daily_table_import",
+    "market_online_qualified": false,
+    "market_stop_loss_triggered": true,
+    "stop_loss_reason": "neither_candidate_delivered_qualified_sw_l1_turnover_and_date"
+  },
+  "total_requests_used": 9,
+  "transport_mode": "pinned_https",
+  "verified_new_news_count": 3,
+  "verified_new_news_sources": [
+    "sina_7x24_finance",
+    "eastmoney_fast_news",
+    "wallstreetcn_lives"
+  ],
+  "zero_raw_payloads_in_receipt": true,
+  "zero_secrets_in_receipt": true
+}
