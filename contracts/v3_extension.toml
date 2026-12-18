@@ -1,0 +1,271 @@
+# Market Intelligence V3 Extension Static Contract
+# Frozen in Stage 0 per BLUEPRINT_V3.md (extends V2 contract without modifying V2 files)
+
+[meta]
+schema_version = 1
+contract_version = "v3.0"
+blueprint_path = "BLUEPRINT_V3.md"
+v2_contract_path = "contracts/v2_global_contract.toml"
+v2_taxonomy_path = "contracts/v2_sector_taxonomy.toml"
+baseline_commit = "be968e3"
+
+[meta.capabilities]
+personal_graded_signals_allowed = true
+constituent_watchlist_observe_only_allowed = true
+constituent_individual_signals_allowed = false
+broker_allowed = false
+order_execution_allowed = false
+portfolio_control_allowed = false
+vps_deployment_allowed = false
+telegram_delivery_allowed = false
+kospi_sp500_allowed = false
+sec_edgar_allowed = false
+heavy_state_machine_allowed = false
+pdf_fulltext_scraping_allowed = false
+
+[storage]
+external_subdir = "v3"
+max_db_bytes = 268435456
+max_page_count = 65536
+v2_read_only_import_only = true
+record_kinds = ["formal", "shadow", "replay", "drill"]
+batch_origin_kinds = ["live_capture", "historical_backfill", "revision"]
+require_received_at_le_as_of_utc = true
+exclude_backfill_from_forward_stats = true
+
+[data_sources]
+strategy = "tushare_primary_with_akshare_and_v2_public_fallback"
+primary_market_provider = "tushare_pro"
+primary_env_var = "TUSHARE_TOKEN"
+fallback_market_providers = ["akshare_isolated", "v2_public_sws_sse_szse_369", "local_daily_table"]
+allowed_http_methods = ["GET", "POST"]
+calendar_coverage_start = "2026-01-01"
+calendar_coverage_end = "2027-12-31"
+per_domain_max_candidates = 2
+taxonomy_history_effective_from = "2021-01-01"
+
+[watchlist]
+mode = "observe_only"
+max_stocks_per_sector = 3
+min_stocks_per_sector = 1
+allow_llm_stock_invention = false
+exclude_st_and_suspended = true
+exclude_low_liquidity = true
+allowed_stock_code_block = "block_5_top3_signals_watchlist"
+forbid_stock_price_targets_and_sizing = true
+
+[formulas]
+base_v2_formula_ids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+extension_formula_ids = [15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+
+[[formulas.definitions]]
+id = 15
+code = "sector_valuation_percentile"
+name_zh = "板块PE/PB历史分位"
+tier = "valuation_aux"
+min_trading_days = 720
+required_fields = ["sector_pe_ttm", "sector_pb", "taxonomy_version"]
+missing_reason_code = "insufficient_valuation_history"
+optional = true
+shadow_only_until_validated = true
+cannot_double_count_with_f13 = false
+
+[[formulas.definitions]]
+id = 16
+code = "macro_liquidity_regime"
+name_zh = "宏观流动性与期限利差Regime"
+tier = "macro_regime"
+min_trading_days = 2
+required_fields = ["macro_series_value", "macro_release_cutoff"]
+missing_reason_code = "insufficient_macro_regime"
+optional = true
+shadow_only_until_validated = true
+cannot_double_count_with_f13 = false
+
+[[formulas.definitions]]
+id = 17
+code = "event_post_anchor_ar"
+name_zh = "事件确认锚后逐日异常收益"
+tier = "event_study"
+min_trading_days = 2
+required_fields = ["confirmed_anchor_utc", "sector_return", "benchmark_return"]
+missing_reason_code = "pending_event_study_window"
+optional = true
+shadow_only_until_validated = true
+cannot_double_count_with_f13 = true
+
+[[formulas.definitions]]
+id = 18
+code = "event_multi_day_car"
+name_zh = "事件多日累计异常收益"
+tier = "event_study"
+min_trading_days = 4
+required_fields = ["confirmed_anchor_utc", "sector_return", "benchmark_return"]
+missing_reason_code = "pending_event_car_window"
+optional = true
+shadow_only_until_validated = true
+cannot_double_count_with_f13 = true
+
+[[formulas.definitions]]
+id = 19
+code = "market_sector_tr_atr14"
+name_zh = "真实波幅TR与ATR14波动扩张比"
+tier = "optional_ohlc"
+min_trading_days = 15
+required_fields = ["open", "high", "low", "close", "prev_close"]
+missing_reason_code = "missing_ohlc"
+optional = true
+shadow_only_until_validated = true
+cannot_double_count_with_f13 = false
+
+[[formulas.definitions]]
+id = 20
+code = "intraday_amplitude_upper_shadow"
+name_zh = "日内振幅与长上影线比率"
+tier = "optional_ohlc"
+min_trading_days = 1
+required_fields = ["open", "high", "low", "close"]
+missing_reason_code = "missing_ohlc"
+optional = true
+shadow_only_until_validated = true
+cannot_double_count_with_f13 = false
+
+[[formulas.definitions]]
+id = 21
+code = "sector_breadth_top5_concentration"
+name_zh = "31行业上涨宽度与Top5成交额集中度"
+tier = "market_breadth"
+min_trading_days = 1
+required_fields = ["sector_return", "sector_turnover", "cross_section_coverage"]
+missing_reason_code = "insufficient_coverage"
+optional = false
+shadow_only_until_validated = true
+cannot_double_count_with_f13 = false
+
+[[formulas.definitions]]
+id = 22
+code = "constituent_breadth_dispersion"
+name_zh = "行业内成分上涨宽度与离散度"
+tier = "optional_constituent"
+min_trading_days = 1
+required_fields = ["point_in_time_constituents", "constituent_return"]
+missing_reason_code = "missing_constituent_data"
+optional = true
+shadow_only_until_validated = true
+cannot_double_count_with_f13 = false
+
+[[formulas.definitions]]
+id = 23
+code = "margin_and_connect_flow_proxy"
+name_zh = "两融余额净买入与北向资金代理变动"
+tier = "optional_flow"
+min_trading_days = 2
+required_fields = ["margin_balance_or_net_buy", "flow_source_disclosure_tag"]
+missing_reason_code = "missing_flow_data"
+optional = true
+shadow_only_until_validated = true
+cannot_double_count_with_f13 = false
+
+[[formulas.definitions]]
+id = 24
+code = "sector_leader_watchlist_filter"
+name_zh = "板块龙头观察标的确定性筛选器"
+tier = "watchlist_observe"
+min_trading_days = 5
+required_fields = ["point_in_time_constituents", "stock_turnover", "stock_float_mv", "stock_rs"]
+missing_reason_code = "missing_constituent_data"
+optional = true
+shadow_only_until_validated = true
+cannot_double_count_with_f13 = false
+
+[events_and_resolution]
+tier_a_auto_confirm_requires_exact_4tuple = true
+require_non_empty_report_period_for_cross_period_merge = true
+tier_b_auto_confirm_forbidden = true
+require_actual_event_date_le_trade_date_for_confirm = true
+idempotency_key_fields = ["event_id", "evidence_digest", "rule_version"]
+strip_stock_codes_before_ingest_sources = ["cninfo_disclosure"]
+cluster_compress_threshold = 6
+require_uniform_utc_cutoff_reconstruction = true
+
+[evaluation]
+universe_size = 31
+benchmark_symbol = "000001.SH"
+horizons = [1, 3, 5]
+shadow_default_llm_posts = 0
+truth_buy_excess_min = 0.01
+truth_sell_excess_max = -0.01
+false_negative_attribution_buckets = [
+  "formula_not_met",
+  "event_unconfirmed",
+  "risk_downgraded_or_rejected",
+  "top3_truncated",
+]
+role2_min_bucket_samples_for_hit_rate = 15
+role2_formal_only = true
+role2_below_min_samples_token = "insufficient_sample(n)"
+require_settled_at_le_as_of_utc = true
+
+[outbound_policy_v3]
+allow_empty_license_set = false
+default_unknown_license = "deny"
+single_noncore_event_source_denial_mode = "strip_source_only"
+prompt_event_truncation_limit = 25
+extension_outbound_fields = [
+  "v3_macro_regime",
+  "v3_ohlc_risk_flags",
+  "v3_valuation_pct",
+  "v3_breadth_flow",
+  "v3_event_study",
+  "v3_mature_hit_rate",
+  "role0_triage_projection",
+]
+
+[orchestration_v3]
+llm_roles = ["role0_event_triage_llm", "role1_analyst_llm", "role2_risk_reviewer_llm"]
+max_total_posts_per_run = 5
+default_max_calls_per_day = 8
+upfront_reserve_all_roles = true
+role2_event_verdicts = ["KEEP", "DOWNGRADE", "DROP"]
+
+[brief_layout_v3]
+block_count = 7
+blocks = [
+  "block_1_market",
+  "block_2_macro_risk",
+  "block_3_today_events",
+  "block_4_sectors",
+  "block_5_top3_signals",
+  "block_6_upcoming_events",
+  "block_7_tracking_corrections",
+]
+omittable_blocks = ["block_3_today_events"]
+require_english_attribution_guard = true
+block_6_filter_before_top_n = true
+ack_only_rendered_upcoming = true
+
+[corrections_m3]
+immutable_original_artifacts = true
+separate_correction_run_dir = true
+zero_source_addendum_required = true
+skip_reminder_ack = true
+separate_original_and_corrected_eval = true
+unique_supersedes_leaf_chain = true
+
+[acceptance]
+dual_track = true
+track1_min_consecutive_formal_dual_review_days = 5
+track1_exclude_degraded_observe_days = true
+track1_min_controlled_m3_drills = 1
+track2_min_live_days = 20
+track2_min_dedup_matured_t5_direction_samples = 30
+track2_dedup_key = ["trade_date", "sector_code"]
+
+[stop_loss]
+max_candidate_sources_per_new_domain = 2
+local_daily_table_fallback_enabled = true
+forbid_current_constituent_backfill = true
+forbid_threshold_overfitting_for_quota = true
+forbid_multi_round_llm_debate = true
+forbid_pdf_fulltext_scraping = true
+require_shadow_ablation_before_formula_promotion = true
