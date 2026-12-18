@@ -1,4 +1,4 @@
-# Project Work Rules (V2 Charter)
+# Project Work Rules (V3 Charter)
 
 ## Active Blueprint, Dynamic State & Contracts
 
@@ -7,88 +7,116 @@ Before planning or proposing any work package, always read
 real run evidence, P2 backlog, and closed routes. Do not duplicate dynamic
 stage state here.
 
-- **Active Blueprint**: `BLUEPRINT_V2.md` (`BLUEPRINT.md` is frozen v1 historical
-  reference only, closed out in PR #29 at `2274cf8`).
-- **Frozen V2 Stage 0 Contracts**: `contracts/v2_sector_taxonomy.toml`,
-  `contracts/v2_global_contract.toml`, and `market_intelligence/v2_contracts.py`.
-- **V2 North Star & Final Target**: Deliver a local, read-only, single-command
-  post-close Chinese A-share research pipeline that emits a zero-source-noise
-  minimal 5-block daily brief (`block_1_market`, `block_2_today_events` [omitted
-  when no severe event occurs], `block_3_sectors`, `block_4_top3_signals`,
-  `block_5_upcoming_events`) grounded in verified daily/sector volume-price
-  data, dual-timeline event & 3-day cooldown reminder tracking, 14 deterministic
-  financial formulas, and lightweight 3-role Multi-Agent review (`2 isolated
-  LLMs + 1 deterministic editor/guard`).
+- **Active Blueprint**: `BLUEPRINT_V3.md` (`BLUEPRINT_V2.md` is frozen v2 baseline
+  closed out and accepted in PR #39 at `be968e3`; `BLUEPRINT.md` is frozen v1
+  historical reference only, closed out in PR #29 at `2274cf8`).
+- **Frozen V2 & V3 Stage 0 Contracts**: `contracts/v2_sector_taxonomy.toml`,
+  `contracts/v2_global_contract.toml`, `market_intelligence/v2_contracts.py`,
+  `contracts/v3_extension.toml`, and `market_intelligence/v3_contracts.py`.
+- **V3 North Star & Final Target**: Deliver a local, read-only, point-in-time
+  replayable, single-command post-close Chinese A-share research, correction, and
+  evaluation closed loop (`python -m market_intelligence.v3_daily run --allow-network`)
+  under an isolated external `v3/` store (256 MiB SQLite cap) emitting a
+  zero-source-noise 7-block daily brief (`block_1_market`, `block_2_macro_risk`,
+  `block_3_today_events` [omitted when no severe event occurs],
+  `block_4_sectors`, `block_5_top3_signals` [with deterministic Observe-Only
+  1–3 constituent leader watchlist], `block_6_upcoming_events`,
+  `block_7_tracking_corrections`) backed by V2 `F1–F14` + V3 `F15–F24` formulas,
+  dual-source market fallback (`Tushare Pro` primary + isolated `AkShare` /
+  existing `SWS·SSE·SZSE·369` fallback), lightweight 3-LLM orchestration
+  (`Role 0 + Role 1 + Role 2`), 0-LLM shadow evaluation, and zero-source M3
+  `supersedes` corrections.
 
-## Official Core Product Feature (`personal_graded_signals_allowed = true`)
+## Official Core Product Feature & V3 Capabilities
 
-- **Graded Self-Use Trading Signals (`L1`–`L5`)**: Personal graded sector
-  buy/sell/observe direction signals (`L1 Strong Buy Reference`, `L2 Buy
-  Reference`, `L3 Observe [default/failsafe]`, `L4 Sell / Avoid Reference`,
-  `L5 Strong Sell / Strict Avoid Reference`) are an official project feature.
-- **Dual-Evidence & Observation Failsafe**: Directional signals (`L1`/`L2` or
-  `L4`/`L5`) require deterministic formula + verified event **dual-evidence
-  alignment**. Multiple transformations of the same price-volume input count as
-  only one algorithmic dimension; future scheduled reminders never count as
-  realized evidence. Single-dimension strength (e.g., power sector top-1 gain
-  without both formula and event support) is hard-locked to `L3 Observe`.
-- **Direction & Scope Discipline**: Pre-LLM deterministic logic computes
-  `max_allowed_level`; post-LLM adjudication enforces the fixed 5-step rule.
-  Downgrades move strictly toward `L3` and never flip buy/sell direction.
-  `L4`/`L5` explicitly represent reduce/exit reference for holders and strict
-  no-bottom-fishing avoidance for non-holders (never short-selling instructions).
-  Sector-level signals must never auto-map to individual constituent stocks.
+- **Graded Self-Use Sector Signals (`L1`–`L5`) (`personal_graded_signals_allowed = true`)**:
+  Personal graded sector buy/sell/observe direction signals (`L1 Strong Buy
+  Reference`, `L2 Buy Reference`, `L3 Observe [default/failsafe]`, `L4 Sell /
+  Avoid Reference`, `L5 Strong Sell / Strict Avoid Reference`) remain an official
+  project feature. Directional signals strictly require deterministic formula +
+  verified event **dual-evidence alignment**; multiple transforms of one
+  price-volume input count as one algorithmic dimension; `F17`/`F18` event-study
+  metrics must never double-count with `F13`; future reminders never count as
+  realized evidence. Downgrades move strictly toward `L3` and never flip
+  direction; `L4`/`L5` signify reduce/exit reference for holders and strict
+  no-bottom-fishing avoidance for non-holders.
+- **Controlled Observe-Only Constituent Watchlist (`constituent_watchlist_observe_only_allowed = true`)**:
+  Approved `Top 3` sector cards may list `1–3` constituent leader candidates
+  for **observation reference only** (`constituent_individual_signals_allowed = false`).
+  Candidates must be deterministically selected in Python code from frozen
+  point-in-time constituents (excluding ST, suspended, and illiquid stocks) —
+  LLMs are forbidden from inventing stocks or tickers, and stock-level `L1`–`L5`
+  ratings, price targets, or position sizing remain permanently banned.
+  Structured 6-digit stock codes are permitted **only** inside Block 5's
+  controlled watchlist sub-slot.
+- **Dual-Source Market Fallback & Lightweight 3-LLM Orchestration**:
+  Market ingestion follows Strategy 1 (`Tushare Pro` via strict-TLS stdlib HTTPS
+  using `TUSHARE_TOKEN`, automatically falling back to isolated `AkShare` +
+  existing token-free `SWS/SSE/SZSE/369` and local daily table fallback;
+  `requirements-baostock.lock` stays untouched and CI executes with `0` network
+  or token dependencies). Fixed-order orchestration runs isolated `Role 0`
+  (Tier B triage into operator fast-confirm queue; never auto-confirming rumors)
+  before `Role 1` and `Role 2`, bounded by `<= 5` POSTs per run and `<= 8` POSTs
+  per day with upfront budget reservation for all roles.
 
 ## Permanent Non-Goals & Governance Model
 
 - **Permanent Non-Goals**: Never build brokerage integration, automated order
   placement/execution, automated position sizing or portfolio control, public/paid
-  advisory services, unattended **VPS deployment**, **Telegram delivery**, or
-  foreign **KOSPI / SP500** benchmark tracking.
+  advisory services, unattended **VPS deployment**, **Telegram delivery**,
+  foreign **KOSPI / SP500** tracking, **`sec_edgar`**, or **Chinese announcement
+  PDF full-text scraping** (consume CNINFO titles/metadata only and strip 6-digit
+  stock codes prior to sector ingestion).
 - **Minimal Governance & Lightweight Orchestration**: Never build heavy generic
-  governance management systems, custom state machines, or heavy multi-agent
-  frameworks. Govern V2 using contract scope lock + fixed-order Python pipeline
-  + independent review + offline dual-OS CI (`ubuntu-24.04`, `windows-2022`) +
-  human merge (`main` remains protected; never auto-merge or force-push).
+  governance state machines, microservices, message queues, vector databases,
+  complex RAG, or multi-round LLM debate loops. Govern V3 using contract scope
+  lock + fixed-order Python pipeline + independent Codex review + offline
+  dual-OS CI (`ubuntu-24.04`, `windows-2022`) + human merge (`main` remains
+  protected; never auto-merge or force-push).
 
-## V2 Operating Red Lines
+## V3 Operating Red Lines (10 Dual-Reviewed Hard Defenses)
 
-- **Red Line 1 (Zero-Source Brief + 100% Private Provenance + Active Pruning / Cold Archive)**:
-  Human-facing 5-block Markdown (unnumbered section headings, zero skipped
-  numbers when `block_2` is hidden) must hide all source names, domains, raw
-  URLs, footnote tags, and internal evidence IDs via context-aware attribution
-  guarding (blocking source attribution without false-blocking normal financial
-  subjects such as Fed or HKEX policy events). Private SQLite and local JSON
-  ledgers share the same `run_id` and preserve 100% full provenance, intermediate
-  formula values, and two-role adjudication records. Events exceeding 5 trading
-  days past `event_date` without confirmation transition to
-  `expired_unverified`; expired low-impact events are pruned from active pending
-  and brief pools while historical decision evidence stays indexed in the cold
-  archive.
-- **Red Line 2 (Four-Dimensional Outbound Allowlist & Secrets Discipline)**:
-  Every field sent to external models must pass `source_license ×
-  field_allowlist × purpose × recipient` (derived indicators trace all upstream
-  input licenses). Intersect required role fields with the 4D allowlist before
-  calling any LLM and fall back cleanly to local `L3 Observe` on missing
-  permission. Never commit API keys, restricted market datasets, raw provider
-  price levels, or host machine paths to Git or logs.
-- **Red Line 3 (Honest Dual-Track Acceptance & V1 MVP Isolation)**: Never treat
-  offline unit tests, synthetic fixtures, or historical replays as live business
-  acceptance. Never modify legacy `research.safe_text` or break V1 MVP tests
-  and strict byte-for-byte legacy brief verification (`_root_record`,
-  `tests/product/test_p3.py`, `tests/product/test_gemini_brief.py`). Real
-  network fetches and live LLM calls remain gated behind explicit non-CI
-  authorization (`--allow-network`).
+- **Red Line 1 (Zero-Source 7-Block Brief, Controlled Watchlist & 100% Provenance)**:
+  Unnumbered 7-block Markdown (hiding `block_3_today_events` cleanly when empty)
+  must block Chinese and English attribution patterns, URLs, domains, footnote
+  tags, secrets, and raw evidence IDs, allowing 6-digit stock codes strictly in
+  Block 5's controlled watchlist slot. Private `v3/` SQLite (256 MiB / 65536
+  pages, one-way read-only import from `v2/`, preserving existing V1/V2 external
+  stores untouched) maintains `formal / shadow / replay / drill` table/dir
+  isolation and immutable original `.md` + `.eval.json`. Zero-source M3
+  `supersedes` addenda emit cleanly to separate run directories, skip reminder
+  ACKs, and evaluate original vs corrected records separately.
+- **Red Line 2 (Point-in-Time Replay, 4D Allowlist & Role 2 Small-Sample Guard)**:
+  Market batches enforce `origin_kind` (`live_capture` / `historical_backfill` /
+  `revision`) and reconstruct state strictly by `received_at <= as_of_utc`;
+  event loads reconstruct sector/impact/direction/status/ACK strictly at uniform
+  UTC cutoffs. `v3_outbound_policy.json` forbids empty license sets and defaults
+  unknown licenses to deny; non-core single-source denials strip only that
+  source (`strip_source_only`). `Role 2` receives only `formal` settled samples
+  (`settled_at <= as_of_utc`) and **must never see percentages when bucket
+  `N < 15`** (`insufficient_sample(n)` only), plus structured `KEEP / DOWNGRADE
+  / DROP` event auditing. Tier A auto-confirm requires exact 4-tuples,
+  non-empty `report_period` for cross-period merges, idempotent resolution keys,
+  and realized evidence (`actual_event_date <= trade_date`); `0-LLM` shadow is
+  default (`posts = 0`).
+- **Red Line 3 (Honest Dual-Track Acceptance & V1/V2 Isolation)**: Never modify
+  `market_intelligence/research.py` (`research.safe_text`), `store.py`,
+  `v2_contracts.py`, `contracts/v2_*`, or break V1/V2 historical suites. Real
+  network fetches and LLM calls stay gated behind `--allow-network` in non-CI.
+  V3 engineering closeout requires **5 consecutive formal 3-LLM live sessions**
+  (excluding degraded observe days) + **>= 1 controlled M3 drill** + dual-OS CI;
+  V3 research validation requires **>= 20 live trading days** and **>= 30
+  deduplicated matured `(trade_date, sector_code)` T+5 samples**.
 
-### V2 Stage Milestones (`V2-S0` to `V2-S6`)
+### V3 Stage Milestones (`V3-S0` to `V3-S6`)
 
-1. **V2-S0**: Rewrite `AGENTS.md`, freeze `BLUEPRINT_V2.md`, `contracts/v2_sector_taxonomy.toml`, `contracts/v2_global_contract.toml`, and validator `market_intelligence/v2_contracts.py` (decoupling S1 and S2).
-2. **V2-S1**: Complete daily market turnover/volume + unified-taxonomy sector gains & turnover (up to 2 candidate online adapters plus unified-contract local daily table fallback).
-3. **V2-S2**: Onboard 2–3 high-timeliness news sources + dual-timeline event ledger (`raw_time_span`, `published_at`, `received_at`, `event_date`) + 3-calendar-day broadcast cooldown reminders + active pruning & cold archive.
-4. **V2-S3**: Implement 14 deterministic financial formulas with short/long-window decoupling and pre-LLM `max_allowed_level` dual-evidence gating.
-5. **V2-S4**: Implement 4D outbound intersection + 2 isolated LLM roles (Analyst & Risk/Devil's-Advocate) + post-LLM deterministic adjudicator + isolated V2 free-text guard + upfront risk budget reservation.
-6. **V2-S5**: Implement Role 3 deterministic minimal 5-block template + context-aware zero-source outbound guard + single-transaction dual write (`run_id`) & reminder ack writeback.
-7. **V2-S6**: Complete end-to-end offline negative matrix, frozen-threshold consecutive post-close A-share live runs, T+1/T+3/T+5 forward tracking, and user sign-off V2 closeout.
+1. **V3-S0**: Update `AGENTS.md`, freeze `BLUEPRINT_V3.md`, `contracts/v3_extension.toml`, validator `market_intelligence/v3_contracts.py`, `tests/product/test_v3_contracts.py`, and `project-state/DELIVERY_STATUS.md`.
+2. **V3-S1 (parallel with V3-S2)**: `v3_market_store.py` (256 MiB, point-in-time batches, read-only `v2 -> v3` import), `v3_calendar.py` (2026–2027 holiday calendar), `v3_market_collect.py` & `v3_history.py` (Tushare Pro primary + isolated AkShare / V2 public fallback, GET/POST strict TLS, OHLC/valuation/constituent/flow/macro backfill & retries).
+3. **V3-S2 (parallel with V3-S1)**: `v3_event_store.py` (256 MiB point-in-time event reconstruction), `v3_sources.py` (GET/POST V1 4 primary sources + `bls_macro` + CNINFO code stripping, zero PDF scraping), `v3_event_resolution.py` (4-tuple/report-period dedup, idempotent Tier A auto-confirm, Role 0 Tier B triage fast-confirm queue, cluster compression, Block 6 severity gate).
+4. **V3-S3**: `v3_evaluation.py` (full 31-sector denominator, excess-return FN truth & 4-bucket attribution, 0-LLM Shadow baseline comparator, `backfill_assisted_replay` isolation, companion file locking).
+5. **V3-S4**: `v3_formulas.py` (activate `F14` + implement `F15–F23`) and `v3_watchlist.py` (`F24` deterministic Observe-Only leader filter), shadow-validated before promotion.
+6. **V3-S5**: `v3_outbound.py`, `v3_budget.py`, `v3_review.py` (3-LLM orchestration + `N>=15` guard + `KEEP/DOWNGRADE/DROP`), `v3_brief.py` & `v3_brief_guard.py` (7-block editor + English guard + Block 5 controlled code slot), `v3_corrections.py` (zero-source M3 `supersedes`).
+7. **V3-S6**: `v3_daily.py` (`run/backfill/confirm/correct/signoff/report/summary`) + full negative matrix + dual-OS CI + Track 1 (`V3_ENGINEERING_CLOSED`) and Track 2 (`V3_RESEARCH_VALIDATED`) live acceptance.
 
 ---
 
