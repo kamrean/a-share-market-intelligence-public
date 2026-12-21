@@ -227,14 +227,40 @@ def _parse_iso_date(val: Any, label: str = "date") -> str:
 
 
 def _schema_signature(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:
-    return conn.execute(
-        "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
-    ).fetchall()
+    return [
+        tuple(r)
+        for r in conn.execute(
+            "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
+        ).fetchall()
+    ]
 
 
 def _sidecar_bytes(path: Path) -> int:
     sidecars = [Path(str(path) + suffix) for suffix in ("-journal", "-wal", "-shm")]
     return sum(p.stat().st_size for p in (path, *sidecars) if p.exists())
+
+
+def _readonly_sqlite_uri(path: Path) -> str:
+    """Use immutable=1 when no active WAL/SHM exists so read-only opens never create sidecar files."""
+    wal = Path(str(path) + "-wal")
+    shm = Path(str(path) + "-shm")
+    if wal.exists() or shm.exists():
+        return path.as_uri() + "?mode=ro"
+    return path.as_uri() + "?mode=ro&immutable=1"
+
+
+def _verify_connection_schema(conn: sqlite3.Connection) -> None:
+    if (
+        conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION
+        or conn.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
+    ):
+        raise Invalid("unrelated_or_unsupported_v3_event_db")
+    with closing(sqlite3.connect(":memory:")) as ref:
+        ref.executescript(SCHEMA)
+        if _schema_signature(conn) != _schema_signature(ref):
+            raise Invalid("existing_v3_event_store_schema_mismatch")
+    if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+        raise Invalid("existing_v3_event_store_integrity_failure")
 
 
 def _verify_existing_db(path: Path) -> bool:
@@ -243,18 +269,8 @@ def _verify_existing_db(path: Path) -> bool:
     if _sidecar_bytes(path) > DATABASE_LIMIT:
         raise Invalid("v3_event_store_size_limit")
     try:
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as existing:
-            if (
-                existing.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION
-                or existing.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
-            ):
-                raise Invalid("unrelated_or_unsupported_v3_event_db")
-            with closing(sqlite3.connect(":memory:")) as ref:
-                ref.executescript(SCHEMA)
-                if _schema_signature(existing) != _schema_signature(ref):
-                    raise Invalid("existing_v3_event_store_schema_mismatch")
-            if existing.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-                raise Invalid("existing_v3_event_store_integrity_failure")
+        with closing(sqlite3.connect(_readonly_sqlite_uri(path), uri=True)) as existing:
+            _verify_connection_schema(existing)
     except sqlite3.Error as exc:
         raise Invalid("existing_v3_event_db_unreadable") from exc
     return True
@@ -519,26 +535,69 @@ class V3EventStore:
         taxonomy: V2Taxonomy | None = None,
         cooldown_days: int = 3,
         clock=None,
+        read_only: bool = False,
     ):
+        if type(read_only) is not bool:
+            raise Invalid("read_only_must_be_bool")
+        self.read_only = read_only
         self.path = external_path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not read_only:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        elif not self.path.exists() or self.path.stat().st_size == 0:
+            raise Invalid(f"v3_event_store_missing_readonly:{self.path}")
         if self.path.exists() and _sidecar_bytes(self.path) > DATABASE_LIMIT:
             raise Invalid("v3_event_store_size_limit")
-        exists = _verify_existing_db(self.path)
+        exists = True if read_only else _verify_existing_db(self.path)
         self.taxonomy = taxonomy if taxonomy is not None else load_v2_taxonomy()
         self.cooldown_days = int(cooldown_days)
         self.clock = clock or utc_now
-        self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.execute("PRAGMA synchronous=FULL")
-        if self.db.execute("PRAGMA page_size").fetchone()[0] != PAGE_SIZE:
-            self.close()
-            raise Invalid("unsupported_sqlite_page_size")
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute(f"PRAGMA max_page_count={MAX_PAGE_COUNT}")
-        if not exists:
-            self.db.executescript(SCHEMA)
+        if read_only:
+            try:
+                self.db = sqlite3.connect(_readonly_sqlite_uri(self.path), uri=True, timeout=5, isolation_level=None)
+                self.db.row_factory = sqlite3.Row
+                self.db.execute("PRAGMA foreign_keys=ON")
+                self.db.execute("PRAGMA query_only=ON")
+                if self.db.execute("PRAGMA page_size").fetchone()[0] != PAGE_SIZE:
+                    raise Invalid("unsupported_sqlite_page_size")
+                _verify_connection_schema(self.db)
+            except Invalid:
+                if hasattr(self, "db"):
+                    self.close()
+                raise
+            except sqlite3.Error as exc:
+                if hasattr(self, "db"):
+                    self.close()
+                raise Invalid("existing_v3_event_db_unreadable") from exc
+        else:
+            self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+            self.db.row_factory = sqlite3.Row
+            self.db.execute("PRAGMA foreign_keys=ON")
+            self.db.execute("PRAGMA synchronous=FULL")
+            if self.db.execute("PRAGMA page_size").fetchone()[0] != PAGE_SIZE:
+                self.close()
+                raise Invalid("unsupported_sqlite_page_size")
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute(f"PRAGMA max_page_count={MAX_PAGE_COUNT}")
+            if not exists:
+                self.db.executescript(SCHEMA)
+
+    @classmethod
+    def open_readonly(
+        cls,
+        path: str | Path,
+        *,
+        taxonomy: V2Taxonomy | None = None,
+        cooldown_days: int = 3,
+        clock=None,
+    ) -> V3EventStore:
+        """Open an existing V3EventStore strictly read-only without creating dirs or mutating WAL."""
+        return cls(
+            path,
+            taxonomy=taxonomy,
+            cooldown_days=cooldown_days,
+            clock=clock,
+            read_only=True,
+        )
 
     def close(self) -> None:
         self.db.close()
@@ -634,6 +693,8 @@ class V3EventStore:
         detail: Mapping[str, Any],
         recorded_at_utc: str,
     ) -> None:
+        if self.read_only:
+            raise Invalid("v3_event_store_read_only")
         if impact_level not in ALLOWED_IMPACT_LEVELS:
             raise Invalid(f"invalid_impact_level:{impact_level}")
         if direction not in ALLOWED_DIRECTIONS:
@@ -681,6 +742,8 @@ class V3EventStore:
         record_kind: str = "formal",
     ) -> dict[str, Any]:
         """Atomically ingest normalized V3 event candidates with 4-tuple dedup and immutable state versions."""
+        if self.read_only:
+            raise Invalid("v3_event_store_read_only")
         if record_kind not in ALLOWED_RECORD_KINDS:
             raise Invalid(f"invalid_record_kind:{record_kind}")
         self._assert_capacity()
@@ -1337,6 +1400,8 @@ class V3EventStore:
         detail: Mapping[str, Any] = (),
     ) -> int:
         """Append an immutable state version for an existing event; returns new revision."""
+        if self.read_only:
+            raise Invalid("v3_event_store_read_only")
         if status not in ALLOWED_EVENT_STATUSES:
             raise Invalid(f"invalid_event_status:{status}")
         eff_utc = normalize_utc_key(effective_received_at_utc)
@@ -1720,6 +1785,8 @@ class V3EventStore:
         record_kind: str = "formal",
     ) -> int:
         """Persist cooldown ACKs strictly for actually rendered Block 6 upcoming items."""
+        if self.read_only:
+            raise Invalid("v3_event_store_read_only")
         bd = _parse_iso_date(broadcast_date, "broadcast_date")
         now_utc = normalize_utc_key(self.clock())
         ack_utc = normalize_utc_key(acked_at_utc) if acked_at_utc else now_utc
@@ -1781,6 +1848,8 @@ class V3EventStore:
         record_kind: str = "formal",
     ) -> dict[str, Any]:
         """Strictly read-only one-way import from existing V2 events DB into V3."""
+        if self.read_only:
+            raise Invalid("v3_event_store_read_only")
         if record_kind not in ALLOWED_RECORD_KINDS:
             raise Invalid(f"invalid_record_kind:{record_kind}")
         src = external_path(v2_events_db_path)
