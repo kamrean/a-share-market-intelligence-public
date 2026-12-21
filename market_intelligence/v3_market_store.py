@@ -291,14 +291,40 @@ def _ohlc_is_consistent(open_s: str | None, high_s: str | None, low_s: str | Non
 
 
 def _schema_signature(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:
-    return conn.execute(
-        "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
-    ).fetchall()
+    return [
+        tuple(r)
+        for r in conn.execute(
+            "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
+        ).fetchall()
+    ]
 
 
 def _sidecar_bytes(path: Path) -> int:
     sidecars = [Path(str(path) + suffix) for suffix in ("-journal", "-wal", "-shm")]
     return sum(p.stat().st_size for p in (path, *sidecars) if p.exists())
+
+
+def _readonly_sqlite_uri(path: Path) -> str:
+    """Use immutable=1 when no active WAL/SHM exists so read-only opens never create sidecar files."""
+    wal = Path(str(path) + "-wal")
+    shm = Path(str(path) + "-shm")
+    if wal.exists() or shm.exists():
+        return path.as_uri() + "?mode=ro"
+    return path.as_uri() + "?mode=ro&immutable=1"
+
+
+def _verify_connection_schema(conn: sqlite3.Connection) -> None:
+    if (
+        conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION
+        or conn.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
+    ):
+        raise Invalid("unrelated_or_unsupported_v3_market_db")
+    with closing(sqlite3.connect(":memory:")) as ref:
+        ref.executescript(SCHEMA)
+        if _schema_signature(conn) != _schema_signature(ref):
+            raise Invalid("existing_v3_market_store_schema_mismatch")
+    if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+        raise Invalid("existing_v3_market_store_integrity_failure")
 
 
 def _verify_existing_db(path: Path) -> bool:
@@ -307,18 +333,8 @@ def _verify_existing_db(path: Path) -> bool:
     if _sidecar_bytes(path) > DATABASE_LIMIT:
         raise Invalid("v3_market_store_size_limit")
     try:
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as existing:
-            if (
-                existing.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION
-                or existing.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
-            ):
-                raise Invalid("unrelated_or_unsupported_v3_market_db")
-            with closing(sqlite3.connect(":memory:")) as ref:
-                ref.executescript(SCHEMA)
-                if _schema_signature(existing) != _schema_signature(ref):
-                    raise Invalid("existing_v3_market_store_schema_mismatch")
-            if existing.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-                raise Invalid("existing_v3_market_store_integrity_failure")
+        with closing(sqlite3.connect(_readonly_sqlite_uri(path), uri=True)) as existing:
+            _verify_connection_schema(existing)
     except sqlite3.Error as exc:
         raise Invalid("existing_v3_market_db_unreadable") from exc
     return True
@@ -344,27 +360,70 @@ class V3MarketStore:
         taxonomy: V2Taxonomy | None = None,
         contract: V3ExtensionContract | None = None,
         clock=None,
+        read_only: bool = False,
     ):
+        if type(read_only) is not bool:
+            raise Invalid("read_only_must_be_bool")
+        self.read_only = read_only
         self.path = external_path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not read_only:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        elif not self.path.exists() or self.path.stat().st_size == 0:
+            raise Invalid(f"v3_market_store_missing_readonly:{self.path}")
         if self.path.exists() and _sidecar_bytes(self.path) > DATABASE_LIMIT:
             raise Invalid("v3_market_store_size_limit")
-        exists = _verify_existing_db(self.path)
+        exists = True if read_only else _verify_existing_db(self.path)
         self.taxonomy = taxonomy if taxonomy is not None else load_v2_taxonomy()
         self.contract = contract if contract is not None else load_v3_extension_contract()
         self.calendar = build_builtin_v3_calendar()
         self.clock = clock or utc_now
-        self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.execute("PRAGMA synchronous=FULL")
-        if self.db.execute("PRAGMA page_size").fetchone()[0] != PAGE_SIZE:
-            self.close()
-            raise Invalid("unsupported_sqlite_page_size")
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute(f"PRAGMA max_page_count={MAX_PAGE_COUNT}")
-        if not exists:
-            self.db.executescript(SCHEMA)
+        if read_only:
+            try:
+                self.db = sqlite3.connect(_readonly_sqlite_uri(self.path), uri=True, timeout=5, isolation_level=None)
+                self.db.row_factory = sqlite3.Row
+                self.db.execute("PRAGMA foreign_keys=ON")
+                self.db.execute("PRAGMA query_only=ON")
+                if self.db.execute("PRAGMA page_size").fetchone()[0] != PAGE_SIZE:
+                    raise Invalid("unsupported_sqlite_page_size")
+                _verify_connection_schema(self.db)
+            except Invalid:
+                if hasattr(self, "db"):
+                    self.close()
+                raise
+            except sqlite3.Error as exc:
+                if hasattr(self, "db"):
+                    self.close()
+                raise Invalid("existing_v3_market_db_unreadable") from exc
+        else:
+            self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+            self.db.row_factory = sqlite3.Row
+            self.db.execute("PRAGMA foreign_keys=ON")
+            self.db.execute("PRAGMA synchronous=FULL")
+            if self.db.execute("PRAGMA page_size").fetchone()[0] != PAGE_SIZE:
+                self.close()
+                raise Invalid("unsupported_sqlite_page_size")
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute(f"PRAGMA max_page_count={MAX_PAGE_COUNT}")
+            if not exists:
+                self.db.executescript(SCHEMA)
+
+    @classmethod
+    def open_readonly(
+        cls,
+        path: str | Path,
+        *,
+        taxonomy: V2Taxonomy | None = None,
+        contract: V3ExtensionContract | None = None,
+        clock=None,
+    ) -> V3MarketStore:
+        """Open an existing V3MarketStore strictly read-only without creating dirs or mutating WAL."""
+        return cls(
+            path,
+            taxonomy=taxonomy,
+            contract=contract,
+            clock=clock,
+            read_only=True,
+        )
 
     def _is_valid_trading_day(self, td: str) -> bool:
         d = date.fromisoformat(td)
@@ -425,6 +484,8 @@ class V3MarketStore:
         detail: Mapping[str, Any],
         recorded_at_utc: str,
     ) -> None:
+        if self.read_only:
+            raise Invalid("v3_market_store_read_only")
         self.db.execute(
             """
             INSERT INTO v3_market_audit_log (
@@ -443,6 +504,8 @@ class V3MarketStore:
 
     def ingest_domain_batch(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Atomically persist one V3 domain batch with origin_kind, lineage, and anti-leakage checks."""
+        if self.read_only:
+            raise Invalid("v3_market_store_read_only")
         self._assert_capacity()
         raw_rk = payload.get("record_kind", "formal")
         if type(raw_rk) is not str or raw_rk != raw_rk.strip() or raw_rk not in ALLOWED_RECORD_KINDS:
@@ -1107,6 +1170,8 @@ class V3MarketStore:
 
     def ingest_domain_batches_atomic(self, payloads: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         """Atomically ingest multiple market batches within a single SQLite IMMEDIATE transaction or SAVEPOINT."""
+        if self.read_only:
+            raise Invalid("v3_market_store_read_only")
         batch_list = list(payloads)
         if not batch_list:
             return []
@@ -1595,6 +1660,35 @@ class V3MarketStore:
             ).fetchone()
         return False
 
+    def snapshot_has_live_capture_lineage(
+        self,
+        snap: Mapping[str, Any],
+        *,
+        cutoff_utc: str,
+    ) -> bool:
+        """Return True iff core_daily and all snapshot domain batches originate from live_capture <= cutoff_utc."""
+        domains = snap.get("domains") or {}
+        if "core_daily" not in domains:
+            return False
+        cutoff_key = normalize_utc_key(cutoff_utc)
+        for dom_meta in domains.values():
+            bid = dom_meta.get("batch_id")
+            if not bid:
+                return False
+            row = self.db.execute(
+                """
+                SELECT batch_id, record_kind, origin_kind, domain, trade_date,
+                       received_at_utc, supersedes_batch_id
+                FROM v3_market_batches WHERE batch_id = ?
+                """,
+                (str(bid),),
+            ).fetchone()
+            if row is None or row["origin_kind"] == "historical_backfill":
+                return False
+            if not self._originates_from_live_capture(row, cutoff_utc=cutoff_key):
+                return False
+        return True
+
     def list_trade_dates(self, *, record_kind: str = "formal", domain: str = "core_daily") -> list[str]:
         """List distinct trade dates available for a given record_kind and domain."""
         rows = self.db.execute(
@@ -1615,6 +1709,8 @@ class V3MarketStore:
         received_at_override: str | None = None,
     ) -> dict[str, Any]:
         """Strictly read-only one-way import from an existing V2 market SQLite DB into V3."""
+        if self.read_only:
+            raise Invalid("v3_market_store_read_only")
         if record_kind not in ALLOWED_RECORD_KINDS:
             raise Invalid(f"invalid_record_kind:{record_kind}")
         src = external_path(v2_db_path)
