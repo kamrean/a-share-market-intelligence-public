@@ -90,7 +90,14 @@ ALLOWED_V3_OUTBOUND_FIELDS = frozenset(
     }
 )
 ALLOWED_ATTEMPT_STATUSES = frozenset(
-    {"in_progress", "completed", "failed_known_usage", "failed_unbilled", "unknown_usage"}
+    {
+        "in_progress",
+        "completed",
+        "failed_known_usage",
+        "failed_unbilled",
+        "unknown_usage",
+        "skipped_zero_post",
+    }
 )
 ALLOWED_FINAL_RUN_STATUSES = frozenset({"completed", "aborted_circuit_open"})
 
@@ -611,7 +618,13 @@ class V3RoleBudgetStore:
     @staticmethod
     def _count_conn_day_usage(conn: sqlite3.Connection, day: str) -> tuple[int, int]:
         attempts_used = int(
-            conn.execute("SELECT COUNT(*) FROM v3_budget_attempts WHERE day = ?", (day,)).fetchone()[0]
+            conn.execute(
+                """
+                SELECT COUNT(*) FROM v3_budget_attempts
+                WHERE day = ? AND NOT (status = 'skipped_zero_post' AND role = 'role0_event_triage_llm' AND attempt = 0)
+                """,
+                (day,),
+            ).fetchone()[0]
         )
         open_runs = conn.execute(
             "SELECT run_id, reserved_roles_json FROM v3_budget_runs WHERE day = ? AND status = 'reserved'",
@@ -768,6 +781,72 @@ class V3RoleBudgetStore:
                     self.db.execute("ROLLBACK")
                 raise
 
+    def mark_role_skipped_zero_post(
+        self,
+        *,
+        run_id: str,
+        role: str,
+        reason: str = "no_pending_events",
+    ) -> dict[str, Any]:
+        """Record an explicit 0-POST skip for Role 0 so Role 1 & Role 2 can proceed without billing Role 0."""
+        if role != "role0_event_triage_llm":
+            raise Invalid(f"only_role0_may_skip_zero_post:{role}")
+        safe_reason = sanitize_utf8_text(reason, max_len=160) or "no_pending_events"
+        with self._account_lock():
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                clock_now = self.clock()
+                now_day = clock_now.astimezone(SHANGHAI_TZ).date().isoformat()
+                now_iso = stamp(clock_now)
+                run = self.db.execute("SELECT * FROM v3_budget_runs WHERE run_id = ?", (run_id,)).fetchone()
+                if run is None or run["status"] != "reserved":
+                    raise V3BudgetDenied("run_not_reserved_or_inactive")
+                reserved_roles = set(json.loads(run["reserved_roles_json"]))
+                if role not in reserved_roles:
+                    raise V3BudgetDenied(f"role_not_reserved:{role}")
+                day = run["day"]
+                if day != now_day:
+                    self.db.execute(
+                        "UPDATE v3_budget_runs SET status = 'aborted_circuit_open', updated_at = ? WHERE run_id = ?",
+                        (now_iso, run_id),
+                    )
+                    self.db.execute("COMMIT")
+                    raise V3BudgetDenied("budget_day_rollover_aborted")
+                if self._has_unresolved_across_account([day, now_day]):
+                    raise V3BudgetDenied("unresolved_model_usage")
+                existing = self.db.execute(
+                    "SELECT 1 FROM v3_budget_attempts WHERE run_id = ? AND role = ? LIMIT 1",
+                    (run_id, role),
+                ).fetchone()
+                if existing is not None:
+                    raise V3BudgetDenied("role_already_has_attempt")
+                self.db.execute(
+                    """
+                    INSERT INTO v3_budget_attempts (
+                        run_id, role, attempt, day, status, reason, claimed_at, settled_at
+                    ) VALUES (?, ?, 0, ?, 'skipped_zero_post', ?, ?, ?)
+                    """,
+                    (run_id, role, day, safe_reason, now_iso, now_iso),
+                )
+                self.db.execute(
+                    "UPDATE v3_budget_runs SET updated_at = ? WHERE run_id = ?",
+                    (now_iso, run_id),
+                )
+                self.db.execute("COMMIT")
+                return {
+                    "run_id": run_id,
+                    "role": role,
+                    "attempt": 0,
+                    "day": day,
+                    "status": "skipped_zero_post",
+                    "reason": safe_reason,
+                    "posts_claimed": int(run["posts_claimed"]),
+                }
+            except Exception:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise
+
     def claim_attempt(
         self,
         *,
@@ -810,7 +889,15 @@ class V3RoleBudgetStore:
                 for prev_role in ROLE_SEQUENCE[:role_idx]:
                     if prev_role in reserved_roles:
                         prev_ok = self.db.execute(
-                            "SELECT 1 FROM v3_budget_attempts WHERE run_id = ? AND role = ? AND status = 'completed' LIMIT 1",
+                            """
+                            SELECT 1 FROM v3_budget_attempts
+                            WHERE run_id = ? AND role = ?
+                              AND (
+                                status = 'completed'
+                                OR (status = 'skipped_zero_post' AND role = 'role0_event_triage_llm' AND attempt = 0)
+                              )
+                            LIMIT 1
+                            """,
                             (run_id, prev_role),
                         ).fetchone()
                         if prev_ok is None:
@@ -868,7 +955,7 @@ class V3RoleBudgetStore:
         finish_reason: str | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
-        if status not in ALLOWED_ATTEMPT_STATUSES or status == "in_progress":
+        if status not in ALLOWED_ATTEMPT_STATUSES or status in ("in_progress", "skipped_zero_post"):
             raise Invalid(f"invalid_settle_status:{status}")
         counts = _usage_counts(usage, provider="deepseek")
         final_status = status
@@ -957,7 +1044,14 @@ class V3RoleBudgetStore:
                     completed = {
                         r["role"]
                         for r in self.db.execute(
-                            "SELECT role FROM v3_budget_attempts WHERE run_id = ? AND status = 'completed'",
+                            """
+                            SELECT role FROM v3_budget_attempts
+                            WHERE run_id = ?
+                              AND (
+                                status = 'completed'
+                                OR (status = 'skipped_zero_post' AND role = 'role0_event_triage_llm' AND attempt = 0)
+                              )
+                            """,
                             (run_id,),
                         ).fetchall()
                     }
@@ -1508,12 +1602,15 @@ def run_role0_triage(
     shadow_with_llm: bool = False,
     reserve_roles: Sequence[str] | None = None,
     finalize_on_success: bool = False,
+    reuse_existing_reservation: bool = False,
 ) -> dict[str, Any]:
     """Run isolated Role 0 event triage LLM into human verification queue (NEVER confirms events)."""
     if type(allow_network) is not bool:
         raise Invalid("allow_network_must_be_bool")
     if type(shadow_with_llm) is not bool:
         raise Invalid("shadow_with_llm_must_be_bool")
+    if type(reuse_existing_reservation) is not bool:
+        raise Invalid("reuse_existing_reservation_must_be_bool")
     if record_kind not in ALLOWED_RECORD_KINDS:
         raise Invalid(f"invalid_record_kind:{record_kind}")
     td = _parse_iso_date(trade_date, "trade_date")
@@ -1676,6 +1773,8 @@ def run_role0_triage(
         )
 
     if not _selected_still_fresh():
+        if reuse_existing_reservation:
+            budget_store.finalize_run(run_id=clean_run, final_status="aborted_circuit_open")
         return {
             "status": "STALE_SNAPSHOT_ABORTED",
             "reason": "stale_event_state_before_reserve",
@@ -1685,33 +1784,46 @@ def run_role0_triage(
             "triage_items": [],
         }
 
-    try:
-        budget_store.reserve_run_upfront(
-            run_id=clean_run,
-            day=None,
-            model=chosen_model,
-            input_digest=input_digest,
-            roles=roles_to_reserve,
-            record_kind=record_kind,
-            max_calls_per_day=max_calls_per_day,
-        )
-    except V3BudgetDenied as exc:
-        unassessed_n = _write_triage_queue_entries(
-            event_store=event_store,
-            events=pending,
-            assessments_by_id={},
-            queue_status="pending_unassessed",
-            model=None,
-            triage_at_utc=now_utc,
-            record_kind=record_kind,
-            expected_states=expected_states,
-        )
-        return {
-            "status": "DEGRADED_BUDGET_DENIED",
-            "reason": exc.args[0] if exc.args else "budget_denied",
-            "triaged_count": 0,
-            "unassessed_count": unassessed_n,
-        }
+    if reuse_existing_reservation:
+        existing_run = budget_store.db.execute(
+            "SELECT record_kind, status, reserved_roles_json FROM v3_budget_runs WHERE run_id = ?",
+            (clean_run,),
+        ).fetchone()
+        if existing_run is None or existing_run["status"] != "reserved":
+            raise V3BudgetDenied("existing_reservation_not_found_or_inactive")
+        if existing_run["record_kind"] != record_kind:
+            raise V3BudgetDenied("existing_reservation_record_kind_mismatch")
+        res_roles_existing = set(json.loads(existing_run["reserved_roles_json"]))
+        if "role0_event_triage_llm" not in res_roles_existing:
+            raise V3BudgetDenied("existing_reservation_missing_role0")
+    else:
+        try:
+            budget_store.reserve_run_upfront(
+                run_id=clean_run,
+                day=None,
+                model=chosen_model,
+                input_digest=input_digest,
+                roles=roles_to_reserve,
+                record_kind=record_kind,
+                max_calls_per_day=max_calls_per_day,
+            )
+        except V3BudgetDenied as exc:
+            unassessed_n = _write_triage_queue_entries(
+                event_store=event_store,
+                events=pending,
+                assessments_by_id={},
+                queue_status="pending_unassessed",
+                model=None,
+                triage_at_utc=now_utc,
+                record_kind=record_kind,
+                expected_states=expected_states,
+            )
+            return {
+                "status": "DEGRADED_BUDGET_DENIED",
+                "reason": exc.args[0] if exc.args else "budget_denied",
+                "triaged_count": 0,
+                "unassessed_count": unassessed_n,
+            }
 
     allowed_ids = {ev["event_id"] for ev in selected}
     parsed_items: list[dict[str, Any]] | None = None
