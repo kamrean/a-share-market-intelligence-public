@@ -16,6 +16,7 @@ from .models import Invalid, canonical, digest, text, utc_now, stamp
 from .store import CHECKOUT, external_path
 from .v2_brief import F9_STATE_LABELS_ZH, LEVEL_LABELS_ZH
 from .v2_contracts import V2Contract, V2Taxonomy, load_v2_contract, load_v2_taxonomy
+from .v2_daily import current_thresholds_sha256
 from .v3_brief_guard import (
     V3BriefGuardFailed,
     V3_BRIEF_TITLE_PREFIX,
@@ -25,7 +26,7 @@ from .v3_brief_guard import (
 )
 from .v3_calendar import TradingCalendar, load_v3_calendar
 from .v3_contracts import V3ExtensionContract, load_v3_extension_contract
-from .v3_evaluation import freeze_inputs
+from .v3_evaluation import FORMAL_TOP3_RANKING_VERSION, freeze_inputs
 from .v3_event_store import V3EventStore, strip_stock_codes_for_sector_aggregation
 from .v3_formulas import evaluate_v3_formulas
 from .v3_market_store import ALLOWED_RECORD_KINDS, V3MarketStore
@@ -107,6 +108,20 @@ def _validate_external_dir(path_arg: str | Path) -> Path:
         raise Invalid("output_dir_must_be_directory")
     path.mkdir(parents=True, exist_ok=True)
     return path.resolve()
+
+
+def resolve_v3_brief_run_dir(output_dir: str | Path, record_kind: str, run_id: str) -> Path:
+    """Compute the deterministic brief run directory without creating it on disk."""
+    if record_kind not in ALLOWED_RECORD_KINDS:
+        raise Invalid(f"invalid_record_kind:{record_kind}")
+    clean_run_id = text(run_id, "run_id", 120).strip()
+    base = Path(output_dir)
+    if not base.is_absolute():
+        raise Invalid("absolute_external_output_dir_required")
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", clean_run_id).strip("._-") or "run"
+    slug = slug[:40]
+    suffix = hashlib.sha256(clean_run_id.encode("utf-8")).hexdigest()[:12]
+    return base.resolve() / "runs" / record_kind / f"{slug}_{suffix}"
 
 
 def _safe_run_dir(output_root: Path, record_kind: str, run_id: str) -> Path:
@@ -611,8 +626,14 @@ def render_v3_brief(
     if eval_tracking_summary:
         fpr = eval_tracking_summary.get("false_positive_rate")
         fnr = eval_tracking_summary.get("false_negative_rate")
-        if fpr is not None or fnr is not None:
-            b7_lines.append(f"- 近期误报与漏报概览：误报率 {_fmt_pct(fpr)}｜漏报率 {_fmt_pct(fnr)}")
+        mean_ex = eval_tracking_summary.get("mean_excess_return")
+        if fpr is not None or fnr is not None or mean_ex is not None:
+            parts: list[str] = []
+            if fpr is not None or fnr is not None:
+                parts.append(f"误报率 {_fmt_pct(fpr)}｜漏报率 {_fmt_pct(fnr)}")
+            if mean_ex is not None:
+                parts.append(f"平均超额收益 {_fmt_pct(mean_ex)}")
+            b7_lines.append("- 近期误报与漏报概览：" + "｜".join(parts))
 
     clean_corrs: list[dict[str, Any]] = []
     for c in recent_corrections:
@@ -677,9 +698,12 @@ def render_v3_brief(
         "input_record_kind": in_rk,
         "replay_tag": str(rep.get("replay_tag") or "point_in_time"),
         "taxonomy_version": str(rep["taxonomy_version"]),
+        "thresholds_sha256": current_thresholds_sha256(v2_con),
         "v3_contract_fingerprint": str(rep["v3_contract_fingerprint"]),
         "content_fingerprint": str(rep["content_fingerprint"]),
         "execution_mode": str(rep["execution_mode"]),
+        "transport_mode": str(rep.get("transport_mode") or "unknown"),
+        "ranking_version": str(rep.get("ranking_version") or FORMAL_TOP3_RANKING_VERSION),
         "llm_posts_used": int(rep.get("llm_posts_used", 0)),
         "full_three_role_eligible": bool(rep.get("full_three_role_eligible", False)),
         "block3_omitted": not bool(rendered_today_events),
@@ -941,6 +965,119 @@ def _validate_existing_external_dir(path_arg: str | Path) -> Path:
     return resolved
 
 
+def finalize_staged_v3_brief(
+    run_dir: str | Path,
+    *,
+    event_store: str | Path | V3EventStore,
+    acked_at_utc: str | None = None,
+    v2_taxonomy: V2Taxonomy | None = None,
+) -> dict[str, Any]:
+    """Finalize a PENDING_ACK or STAGED brief directory to COMMITTED without re-running LLMs or mutating files."""
+    rdir = _validate_existing_external_dir(run_dir)
+    manifest_path = rdir / "publish_manifest.json"
+    if not manifest_path.is_file():
+        raise Invalid(f"v3_publish_manifest_not_found:{rdir}")
+    lock_path = rdir / ".publish.lock"
+    tax = v2_taxonomy if v2_taxonomy is not None else load_v2_taxonomy()
+    clean_ack_utc = normalize_utc_key(acked_at_utc) if acked_at_utc is not None else None
+
+    with advisory_file_lock(lock_path):
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        status = str(manifest.get("status") or "")
+        if status == "COMMITTED":
+            return verify_committed_v3_brief(rdir)
+        if status not in ("PENDING_ACK", "STAGED"):
+            raise Invalid(f"unexpected_manifest_status:{status}")
+
+        brief_path = external_path(manifest["brief_path"])
+        eval_path = external_path(manifest["eval_path"])
+        _read_and_verify_existing_file(brief_path, str(manifest["brief_sha256"]), "brief")
+        _read_and_verify_existing_file(eval_path, str(manifest["eval_sha256"]), "eval")
+        eval_obj = json.loads(eval_path.read_text(encoding="utf-8"))
+
+        for key in ("run_id", "record_kind", "trade_date", "as_of_utc", "brief_sha256"):
+            if str(manifest.get(key)) != str(eval_obj.get(key)):
+                raise Invalid(f"staged_manifest_eval_identity_mismatch:{key}")
+        cutoff_utc = normalize_utc_key(str(eval_obj["as_of_utc"]))
+        expected_pub_fp = digest(
+            canonical(
+                {
+                    "run_id": str(eval_obj["run_id"]),
+                    "record_kind": str(eval_obj["record_kind"]),
+                    "trade_date": str(eval_obj["trade_date"]),
+                    "as_of_utc": cutoff_utc,
+                    "brief_sha256": str(manifest["brief_sha256"]),
+                    "eval_sha256": str(manifest["eval_sha256"]),
+                }
+            )
+        )
+        if str(manifest.get("publication_fingerprint")) != expected_pub_fp:
+            raise Invalid("staged_manifest_publication_fingerprint_mismatch")
+
+        rk = str(eval_obj["record_kind"])
+        td = str(eval_obj["trade_date"])
+        run_id = str(eval_obj["run_id"])
+        pending_acks = list(manifest.get("pending_ack_items") or ())
+        expected_upcoming_ids = [str(x) for x in (eval_obj.get("rendered_upcoming_event_ids") or ())]
+        if rk == "formal":
+            if [str(it.get("event_id")) for it in pending_acks] != expected_upcoming_ids:
+                raise Invalid("staged_pending_ack_items_mismatch_with_eval")
+        elif pending_acks:
+            raise Invalid("non_formal_staged_manifest_has_pending_acks")
+
+        acks_persisted = 0
+        if pending_acks and rk == "formal":
+            with _managed_event_store(event_store, taxonomy=tax, read_only=False) as e_rw:
+                # Verify every pending ACK revision matches the exact PIT revision at brief cutoff_utc
+                pit_events = e_rw.load_events_as_of(as_of_utc=cutoff_utc, record_kind="formal")
+                pit_rev_by_id = {str(ev["event_id"]): int(ev["revision"]) for ev in pit_events}
+                for it in pending_acks:
+                    eid = str(it.get("event_id") or "")
+                    rev = it.get("revision")
+                    if eid not in pit_rev_by_id or type(rev) is not int or rev != pit_rev_by_id[eid]:
+                        raise Invalid(f"staged_pending_ack_revision_mismatch:{eid}:{rev!r}")
+
+                already_acked = {
+                    (str(r[0]), int(r[1]))
+                    for r in e_rw.db.execute(
+                        "SELECT event_id, revision FROM v3_event_reminder_acks WHERE run_id = ? AND record_kind = 'formal'",
+                        (run_id,),
+                    ).fetchall()
+                }
+                remaining_acks = [
+                    it
+                    for it in pending_acks
+                    if (str(it["event_id"]), int(it["revision"])) not in already_acked
+                ]
+                if remaining_acks:
+                    eff_ack_utc = clean_ack_utc if clean_ack_utc is not None else normalize_utc_key(e_rw.clock())
+                    if eff_ack_utc <= cutoff_utc:
+                        raise Invalid("ack_timestamp_must_be_strictly_after_frozen_as_of_utc")
+                    e_rw.record_reminder_acks(
+                        items=remaining_acks,
+                        broadcast_date=td,
+                        run_id=run_id,
+                        acked_at_utc=eff_ack_utc,
+                        record_kind="formal",
+                    )
+                acks_persisted = int(
+                    e_rw.db.execute(
+                        "SELECT COUNT(*) FROM v3_event_reminder_acks WHERE run_id = ? AND record_kind = 'formal'",
+                        (run_id,),
+                    ).fetchone()[0]
+                )
+
+        committed = {
+            **manifest,
+            "status": "COMMITTED",
+            "pending_ack_items": [],
+            "reminder_acks_written": acks_persisted,
+            "committed_at_utc": stamp(utc_now()),
+        }
+        _atomic_write_manifest_json(manifest_path, committed)
+    return verify_committed_v3_brief(rdir)
+
+
 def verify_committed_v3_brief(run_dir: str | Path) -> dict[str, Any]:
     """Read-only integrity verification of a COMMITTED V3 brief run directory (cross-checking manifest vs eval)."""
     rdir = _validate_existing_external_dir(run_dir)
@@ -984,7 +1121,9 @@ def verify_committed_v3_brief(run_dir: str | Path) -> dict[str, Any]:
 
 __all__ = [
     "V3_BRIEF_SCHEMA_VERSION",
+    "finalize_staged_v3_brief",
     "publish_v3_brief",
     "render_v3_brief",
+    "resolve_v3_brief_run_dir",
     "verify_committed_v3_brief",
 ]
