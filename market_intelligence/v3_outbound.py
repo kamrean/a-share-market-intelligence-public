@@ -615,15 +615,19 @@ def _extract_v3_field_payloads_and_licenses(
     ohlc_lics = _licenses_from_input_refs([r for c in ohlc_comps for r in c.input_refs], batch_lic_map)
     ohlc_payload = {
         "f19_tr_atr14": {
-            sc: {"value": c.value, "unit": c.unit, "vol_expansion": c.details.get("vol_expansion_ratio")}
+            sc: {
+                "value": c.value,
+                "unit": c.unit,
+                "vol_expansion": c.details.get("tr_to_atr14") if c.details.get("tr_to_atr14") is not None else c.value,
+            }
             for sc, c in sorted(f19_ok.items())
         },
         "f20_intraday_shadow": {
             sc: {
                 "value": c.value,
-                "amplitude_ratio": c.details.get("amplitude_ratio"),
+                "amplitude_ratio": c.details.get("intraday_amplitude"),
                 "upper_shadow_ratio": c.details.get("upper_shadow_ratio"),
-                "distribution_trap_flag": c.details.get("distribution_trap_flag"),
+                "distribution_trap_flag": bool(c.details.get("distribution_trap_warning")),
             }
             for sc, c in sorted(f20_ok.items())
         },
@@ -635,9 +639,9 @@ def _extract_v3_field_payloads_and_licenses(
     val_lics = _licenses_from_input_refs([r for c in f15_ok.values() for r in c.input_refs], batch_lic_map)
     val_payload = {
         sc: {
-            "pe_pct": c.details.get("pe_ttm_percentile"),
+            "pe_pct": c.details.get("pe_percentile"),
             "pb_pct": c.details.get("pb_percentile"),
-            "valuation_flag": c.details.get("valuation_flag"),
+            "valuation_flag": c.details.get("risk_flag"),
             "sample_count": c.sample_count,
         }
         for sc, c in sorted(f15_ok.items())
@@ -658,17 +662,18 @@ def _extract_v3_field_payloads_and_licenses(
         "f21_market_breadth": (
             {
                 "value": f21.value,
-                "advancing_sectors": f21.details.get("advancing_sectors"),
-                "declining_sectors": f21.details.get("declining_sectors"),
-                "top5_turnover_share": f21.details.get("top5_turnover_share"),
+                "advancing_sectors": f21.details.get("up_count"),
+                "declining_sectors": f21.details.get("down_count"),
+                "flat_sectors": f21.details.get("flat_count"),
+                "top5_turnover_share": f21.details.get("top5_turnover_concentration"),
             }
             if f21.status == "ok"
             else None
         ),
         "f22_constituent_dispersion": {
             sc: {
-                "advancing_ratio": c.value,
-                "return_dispersion": c.details.get("return_dispersion"),
+                "advancing_ratio": c.details.get("constituent_up_ratio"),
+                "return_dispersion": c.details.get("dispersion_p90_p10") if c.details.get("dispersion_p90_p10") is not None else c.value,
                 "constituent_count": c.sample_count,
             }
             for sc, c in sorted(f22_ok.items())
@@ -713,7 +718,9 @@ def _extract_v3_field_payloads_and_licenses(
             k: {
                 "event_id": c.details.get("event_id"),
                 "sector_code": c.details.get("sector_code"),
-                "horizon_days": c.details.get("horizon_days"),
+                "car_3": c.details.get("car_3"),
+                "car_5": c.details.get("car_5"),
+                "car_5_status": c.details.get("car_5_status"),
                 "value": c.value,
             }
             for k, c in sorted(f18_ok.items())
@@ -901,6 +908,7 @@ def prepare_v3_outbound_projections(
     policy: V3OutboundPolicy | str | Path | Mapping[str, Any],
     role0_triage_summary: Mapping[str, Any] | None = None,
     role2_hit_rates: Mapping[str, Any] | None = None,
+    upcoming_translation_items: Sequence[Mapping[str, Any]] = (),
     expected_recipient: str = "deepseek_api",
     v2_contract: V2Contract | None = None,
     v2_taxonomy: V2Taxonomy | None = None,
@@ -1262,6 +1270,28 @@ def prepare_v3_outbound_projections(
             }
         )
 
+    sanitized_upcoming_tx: list[dict[str, Any]] = []
+    seen_tx_ids: set[str] = set()
+    for tx in upcoming_translation_items:
+        if not isinstance(tx, Mapping):
+            continue
+        tx_eid = str(tx.get("event_id") or "").strip()
+        if not tx_eid or tx_eid in seen_tx_ids or tx_eid not in allowed_ev_ids:
+            continue
+        tx_meta = event_id_map.get(tx_eid)
+        tx_title_raw = str(tx_meta.get("title") or "") if tx_meta is not None else str(tx.get("title") or "")
+        tx_title = strip_stock_codes_for_sector_aggregation(tx_title_raw).strip()[:220]
+        if not tx_title:
+            continue
+        seen_tx_ids.add(tx_eid)
+        # Never forward unstripped caller event_date for mixed-license events (P0); title alone is rebuilt from permitted evidence
+        sanitized_upcoming_tx.append(
+            {
+                "event_id": tx_eid,
+                "title": tx_title,
+            }
+        )
+
     common_header = {
         "trade_date": td,
         "as_of_utc": frozen.as_of_utc,
@@ -1271,6 +1301,8 @@ def prepare_v3_outbound_projections(
         "events": sanitized_events,
     }
     role1_proj = {**common_header, "sectors": sanitized_sectors_r1, **included_for_r1}
+    if sanitized_upcoming_tx:
+        role1_proj["upcoming_translation_items"] = sanitized_upcoming_tx
     role2_base = {**common_header, "sectors": sanitized_sectors_r2, **included_for_r2}
 
     return V3OutboundGateBundle(

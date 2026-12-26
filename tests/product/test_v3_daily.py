@@ -1913,6 +1913,112 @@ class V3DailyStage6Tests(unittest.TestCase):
                     taxonomy=tax,
                 )
 
+    def test_v31_live_collect_passes_none_as_of_when_unpinned_and_threads_zh_cache(self) -> None:
+        cal = build_builtin_v3_calendar()
+        days = sorted(d for d in cal.trading_days if "2026-12-01" <= d <= "2026-12-12")[:6]
+        eval_td = days[-1]
+        cat_day = days[-2]
+        future_td = sorted(d for d in cal.trading_days if d > eval_td)[1]
+        codes = list(_all_sector_codes())
+        sc_bull, sc_other = codes[0], codes[1]
+
+        with tempfile.TemporaryDirectory() as td_tmp:
+            root = Path(td_tmp) / "v3_v31_daily"
+            root.mkdir(parents=True, exist_ok=True)
+            _seed_market_window(
+                root / "v3_market.sqlite3",
+                days,
+                bull_sectors={sc_bull: ["100", "102", "104", "106", "108", "112"]},
+            )
+            ev_ids = _seed_events_for_day(
+                root / "v3_events.sqlite3",
+                eval_td=eval_td,
+                cat_day=cat_day,
+                future_td=future_td,
+                bull_sector=sc_bull,
+                other_sector=sc_other,
+                include_tier_b=False,
+            )
+            init_v3_outbound_policy(root, allow_external_model_input=True)
+
+            # 1) When as_of_utc=None and clock=None, collect_market_day & collect_v3_sources MUST receive as_of_utc=None
+            captured_as_ofs: list[tuple[str, object]] = []
+
+            def _fake_collect_market(**kwargs):
+                captured_as_ofs.append(("market", kwargs.get("as_of_utc")))
+                return {"domain_outcomes": {"core_daily": "ok"}}
+
+            def _fake_collect_sources(**kwargs):
+                captured_as_ofs.append(("sources", kwargs.get("as_of_utc")))
+                return {"status": "OK"}
+
+            from market_intelligence import v3_daily as v3_daily_mod
+
+            with (
+                patch.object(v3_daily_mod, "collect_market_day", side_effect=_fake_collect_market),
+                patch.object(v3_daily_mod, "collect_v3_sources", side_effect=_fake_collect_sources),
+            ):
+                out_unpinned = run_v3_daily_pipeline(
+                    trade_date=eval_td,
+                    run_id="r-v31-unpinned-collect",
+                    as_of_utc=None,
+                    data_dir=root,
+                    record_kind="replay",
+                    input_record_kind="formal",
+                    allow_backfill_replay=True,
+                    skip_collect=False,
+                    market_transport=lambda _r: (200, {}, b"{}"),
+                    llm_transport=_make_three_role_transport(
+                        bull_sector=sc_bull,
+                        cat_event_id=ev_ids["cat"],
+                        propose_all_observe=True,
+                    ),
+                    clock=None,
+                )
+            self.assertEqual(out_unpinned["status"], "COMPLETED")
+            self.assertEqual(captured_as_ofs, [("market", None), ("sources", None)])
+            # Non-formal replay run must NOT create/mutate formal zh translation cache
+            self.assertFalse((root / "brief_zh_cache.json").exists())
+
+            # 2) When as_of_utc IS explicitly pinned, collectors receive that exact cutoff
+            captured_pinned: list[tuple[str, object]] = []
+            pinned_ts = f"{eval_td}T09:00:00Z"
+
+            def _fake_collect_market_p(**kwargs):
+                captured_pinned.append(("market", kwargs.get("as_of_utc")))
+                return {"domain_outcomes": {"core_daily": "ok"}}
+
+            def _fake_collect_sources_p(**kwargs):
+                captured_pinned.append(("sources", kwargs.get("as_of_utc")))
+                return {"status": "OK"}
+
+            with (
+                patch.object(v3_daily_mod, "collect_market_day", side_effect=_fake_collect_market_p),
+                patch.object(v3_daily_mod, "collect_v3_sources", side_effect=_fake_collect_sources_p),
+            ):
+                out_pinned = run_v3_daily_pipeline(
+                    trade_date=eval_td,
+                    run_id="r-v31-pinned-collect",
+                    as_of_utc=pinned_ts,
+                    data_dir=root,
+                    record_kind="replay",
+                    input_record_kind="formal",
+                    allow_backfill_replay=True,
+                    skip_collect=False,
+                    market_transport=lambda _r: (200, {}, b"{}"),
+                    llm_transport=_make_three_role_transport(
+                        bull_sector=sc_bull,
+                        cat_event_id=ev_ids["cat"],
+                        propose_all_observe=True,
+                    ),
+                    clock=lambda: instant(f"{eval_td}T09:05:00Z"),
+                )
+            self.assertEqual(out_pinned["status"], "COMPLETED")
+            from market_intelligence.v3_transport import normalize_utc_key
+
+            norm_pinned = normalize_utc_key(pinned_ts)
+            self.assertEqual(captured_pinned, [("market", norm_pinned), ("sources", norm_pinned)])
+
 
 if __name__ == "__main__":
     unittest.main()

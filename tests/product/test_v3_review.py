@@ -762,6 +762,269 @@ class V3ReviewPipelineTests(unittest.TestCase):
         self.assertFalse(row["in_top3"])
         self.assertEqual(row["gate_stage"], "risk_downgraded_or_rejected")
 
+    def test_v31_role1_key_diff_diagnostics_upcoming_zh_zero_extra_post_and_outbound_key_alignment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            m_path, e_path, b_path, cal, eval_td, as_of_utc, sc_bull, eid_cat, _ = _seed_full_v3_fixture(
+                root, include_pending_tier_b=False
+            )
+            future_td = sorted(d for d in cal.trading_days if d > eval_td)[1]
+            # Seed two English upcoming events:
+            # 1) Non-deterministic custom English headline needing Layer-2 Role 1 translation
+            # 2) Second custom English headline where Role 1 returns invalid year-dropped translation (must degrade gracefully!)
+            with V3EventStore(e_path, clock=lambda: instant(f"{eval_td}T08:20:00Z")) as estore:
+                res_en = estore.ingest_normalized_events(
+                    [
+                        {
+                            "record_kind": "formal",
+                            "source_tier": "tier_a_official",
+                            "source_id": "hkex_news",
+                            "source_license": "hkex_public_official",
+                            "locator": "https://hkex.example.test/consult-2027",
+                            "evidence_id": "ev-en-up-1",
+                            "run_id": "ing-en-up-1",
+                            "published_at": f"{eval_td}T06:00:00Z",
+                            "received_at": f"{eval_td}T06:05:00Z",
+                            "title": "Exchange publishes consultation roadmap on cross-border clearing reforms for 2027",
+                            "summary": "Consultation schedule for cross-border settlement enhancements.",
+                            "subject": "交易所",
+                            "action": "consultation",
+                            "object_name": "跨境结算改革",
+                            "report_period": "2027",
+                            "impact_sectors": [sc_bull],
+                            "impact_level": "high",
+                            "direction": "unknown",
+                            "date_precision": "exact_day",
+                            "event_date": future_td,
+                        },
+                        {
+                            "record_kind": "formal",
+                            "source_tier": "tier_a_official",
+                            "source_id": "hkex_news",
+                            "source_license": "hkex_public_official",
+                            "locator": "https://hkex.example.test/margin-2027",
+                            "evidence_id": "ev-en-up-2",
+                            "run_id": "ing-en-up-2",
+                            "published_at": f"{eval_td}T06:01:00Z",
+                            "received_at": f"{eval_td}T06:06:00Z",
+                            "title": "Clearing house schedules derivatives collateral haircut adjustment of 5% for 2027",
+                            "summary": "Scheduled collateral rule update.",
+                            "subject": "结算所",
+                            "action": "rule_update",
+                            "object_name": "抵押品折算率",
+                            "report_period": "2027",
+                            "impact_sectors": [sc_bull],
+                            "impact_level": "high",
+                            "direction": "unknown",
+                            "date_precision": "exact_day",
+                            "event_date": future_td,
+                        },
+                    ],
+                    record_kind="formal",
+                )
+                eid_en_ok, eid_en_bad = res_en["touched_event_ids"][0], res_en["touched_event_ids"][1]
+
+            pol = default_v3_outbound_policy_dict(allow_external_model_input=True)
+            cache_file = root / "brief_zh_cache.json"
+
+            # Part A: Role 1 returns mismatched today_events keys -> audit records sanitized key diff
+            def _bad_keys_transport(_req):
+                return _make_deepseek_response(
+                    {
+                        "today_events": [
+                            {
+                                "event_id": eid_cat,
+                                "title": "误抄输入字段名",
+                                "impact_summary": "测试诊断。",
+                                "affected_sectors": [sc_bull],
+                            }
+                        ],
+                        "sector_candidates": [],
+                    }
+                )
+
+            rep_bad = run_v3_review_pipeline(
+                market_store=m_path,
+                event_store=e_path,
+                policy=pol,
+                budget_db_path=root / "b_bad.sqlite3",
+                translation_cache_path=cache_file,
+                trade_date=eval_td,
+                as_of_utc=as_of_utc,
+                run_id="r-bad-keys",
+                record_kind="formal",
+                calendar=cal,
+                transport=_bad_keys_transport,
+                clock=lambda: datetime(2026, 12, 11, 9, 0, 0, tzinfo=timezone.utc),
+            )
+            self.assertEqual(rep_bad["execution_mode"], "local_observe_only")
+            self.assertIn("missing=headline|extra=title", rep_bad["audit"]["degraded_reason"])
+
+            # Part B: Role 1 translates upcoming titles in the SAME POST (0 extra POSTs) & outbound F21/F22 keys are non-None
+            r1_seen: list[dict[str, object]] = []
+            calls = {"n": 0}
+
+            def _ok_tx_transport(req):
+                calls["n"] += 1
+                body = json.loads(req["body"].decode("utf-8"))
+                user_obj = json.loads(body["messages"][1]["content"])
+                if calls["n"] == 1:
+                    r1_seen.append(user_obj)
+                    return _make_deepseek_response(
+                        {
+                            "today_events": [],
+                            "sector_candidates": [],
+                            "upcoming_titles_zh": {
+                                eid_en_ok: "跨境结算改革2027年咨询路线图安排",
+                                # Deliberately drop year 2027 and add premature realized wording -> rejected without failing Role 1!
+                                eid_en_bad: "衍生品抵押品折算率调整已正式落地",
+                            },
+                        }
+                    )
+                return _make_deepseek_response({"verdicts": [], "event_verdicts": []})
+
+            rep_ok = run_v3_review_pipeline(
+                market_store=m_path,
+                event_store=e_path,
+                policy=pol,
+                budget_db_path=b_path,
+                translation_cache_path=cache_file,
+                trade_date=eval_td,
+                as_of_utc=as_of_utc,
+                run_id="r-tx-ok",
+                record_kind="formal",
+                calendar=cal,
+                transport=_ok_tx_transport,
+                clock=lambda: datetime(2026, 12, 11, 9, 0, 0, tzinfo=timezone.utc),
+            )
+            self.assertEqual(rep_ok["execution_mode"], "v3_three_role_adjudicated")
+            self.assertEqual(rep_ok["llm_posts_used"], 2)  # 0 extra POSTs for translation!
+            self.assertEqual(rep_ok["upcoming_titles_zh"].get(eid_en_ok), "跨境结算改革2027年咨询路线图安排")
+            self.assertNotIn(eid_en_bad, rep_ok["upcoming_titles_zh"])
+            self.assertEqual(len(rep_ok["audit"]["upcoming_translation_rejected"]), 1)
+            self.assertEqual(rep_ok["audit"]["upcoming_translation_rejected"][0]["event_id"], eid_en_bad)
+            self.assertTrue(cache_file.is_file())
+
+            # Verify outbound F21 & F22 key alignment (no longer None!) & P0: upcoming_translation_items has NO unstripped event_date
+            bf = r1_seen[0]["v3_breadth_flow"]
+            self.assertEqual(bf["f21_market_breadth"]["advancing_sectors"], 1)
+            self.assertEqual(bf["f21_market_breadth"]["declining_sectors"], 0)
+            self.assertEqual(bf["f21_market_breadth"]["flat_sectors"], 30)
+            self.assertIsNotNone(bf["f21_market_breadth"]["top5_turnover_share"])
+            self.assertIsNotNone(bf["f22_constituent_dispersion"][sc_bull]["advancing_ratio"])
+            self.assertIsNotNone(bf["f22_constituent_dispersion"][sc_bull]["return_dispersion"])
+            for tx_item in r1_seen[0]["upcoming_translation_items"]:
+                self.assertEqual(set(tx_item.keys()), {"event_id", "title"})
+
+            # P2-1: Unknown extra key names are counted (extra_unknown=1), NOT echoed verbatim
+            def _unknown_key_transport(_req):
+                return _make_deepseek_response(
+                    {
+                        "today_events": [
+                            {
+                                "event_id": eid_cat,
+                                "headline": "正常标题",
+                                "impact_summary": "正常摘要",
+                                "affected_sectors": [sc_bull],
+                                "secret_custom_key_xyz": "x",
+                            }
+                        ],
+                        "sector_candidates": [],
+                    }
+                )
+
+            rep_unk = run_v3_review_pipeline(
+                market_store=m_path,
+                event_store=e_path,
+                policy=pol,
+                budget_db_path=root / "b_unk.sqlite3",
+                trade_date=eval_td,
+                as_of_utc=as_of_utc,
+                run_id="r-unk-keys",
+                record_kind="formal",
+                calendar=cal,
+                transport=_unknown_key_transport,
+                clock=lambda: datetime(2026, 12, 11, 9, 0, 0, tzinfo=timezone.utc),
+            )
+            self.assertIn("extra_unknown=1", rep_unk["audit"]["degraded_reason"])
+            self.assertNotIn("secret_custom_key_xyz", rep_unk["audit"]["degraded_reason"])
+
+    def test_v31_non_formal_pending_tier_b_role0_reuses_three_role_reservation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            m_path, e_path, _, cal, eval_td, as_of_utc, sc_bull, eid_cat, _ = _seed_full_v3_fixture(
+                root, include_pending_tier_b=False
+            )
+            # Seed a pending Tier B event under record_kind='drill'
+            with V3EventStore(e_path, clock=lambda: instant(f"{eval_td}T08:10:00Z")) as estore:
+                res_tb = estore.ingest_normalized_events(
+                    [
+                        {
+                            "record_kind": "drill",
+                            "source_tier": "tier_b_fast_news",
+                            "source_id": "sina_7x24_finance",
+                            "source_license": "sina_finance_public_feed",
+                            "locator": "https://fast.example.test/drill-tier-b",
+                            "evidence_id": "ev-drill-tb-1",
+                            "run_id": "ing-drill-tb",
+                            "published_at": f"{eval_td}T06:00:00Z",
+                            "received_at": f"{eval_td}T06:05:00Z",
+                            "title": "演练快讯提及订单景气改善",
+                            "summary": "待官方确认的演练快讯。",
+                            "subject": "行业产业链",
+                            "action": "order_update",
+                            "object_name": "订单景气",
+                            "report_period": "",
+                            "impact_sectors": [sc_bull],
+                            "impact_level": "medium",
+                            "direction": "positive",
+                            "date_precision": "exact_day",
+                            "event_date": eval_td,
+                        }
+                    ],
+                    record_kind="drill",
+                )
+                eid_drill_tb = res_tb["touched_event_ids"][0]
+            pol = default_v3_outbound_policy_dict(allow_external_model_input=True)
+            calls = {"n": 0}
+
+            def _mock_drill_3role(_req):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return _make_deepseek_response(
+                        {
+                            "triage_items": [
+                                {
+                                    "event_id": eid_drill_tb,
+                                    "proposed_impact_level": "medium",
+                                    "proposed_direction": "positive",
+                                    "proposed_sectors": [sc_bull],
+                                    "rationale": "演练待核实快讯。",
+                                }
+                            ]
+                        }
+                    )
+                if calls["n"] == 2:
+                    return _make_deepseek_response({"today_events": [], "sector_candidates": []})
+                return _make_deepseek_response({"verdicts": [], "event_verdicts": []})
+
+            rep = run_v3_review_pipeline(
+                market_store=m_path,
+                event_store=e_path,
+                policy=pol,
+                budget_db_path=root / "b_drill.sqlite3",
+                trade_date=eval_td,
+                as_of_utc=as_of_utc,
+                run_id="e2e-drill-tierb",
+                record_kind="drill",
+                input_record_kind="formal",
+                calendar=cal,
+                transport=_mock_drill_3role,
+                clock=lambda: datetime(2026, 12, 11, 9, 0, 0, tzinfo=timezone.utc),
+            )
+            self.assertEqual(rep["execution_mode"], "v3_three_role_adjudicated")
+            self.assertEqual(rep["llm_posts_used"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

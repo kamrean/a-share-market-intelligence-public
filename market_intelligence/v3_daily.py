@@ -249,6 +249,7 @@ def _resolve_root_layout(data_dir: str | Path | None = None) -> dict[str, Path]:
         "drills_dir": root / "drills",
         "locks_dir": root / ".locks",
         "ci_attestation_path": root / "ci_attestations.json",
+        "zh_cache_path": root / "brief_zh_cache.json",
     }
 
 
@@ -921,10 +922,12 @@ def run_v3_daily_pipeline(
             or source_transport is not None
             or akshare_runner is not None
         ):
-            collect_ts = (
+            # Only pass fixed collect_ts when caller explicitly pinned as_of_utc or injected deterministic clock;
+            # live real-network runs pass as_of_utc=None so capture latency never triggers capture_received_after_as_of_utc.
+            collect_as_of = (
                 normalize_utc_key(as_of_utc)
                 if as_of_utc is not None
-                else normalize_utc_key(stamp(clock() if clock is not None else utc_now()))
+                else (normalize_utc_key(stamp(clock())) if clock is not None else None)
             )
             # P1-1: Only read live environment secrets when allow_network=True AND no mock market_transport is injected
             if allow_network and market_transport is None:
@@ -945,7 +948,7 @@ def run_v3_daily_pipeline(
                 m_res = collect_market_day(
                     trade_date=td,
                     store=m_store,
-                    as_of_utc=collect_ts,
+                    as_of_utc=collect_as_of,
                     run_id=f"{clean_run_id}_mkt",
                     record_kind=in_rk,
                     origin_kind="live_capture",
@@ -962,7 +965,7 @@ def run_v3_daily_pipeline(
                 s_res = collect_v3_sources(
                     event_store=e_store,
                     market_store=m_store,
-                    as_of_utc=collect_ts,
+                    as_of_utc=collect_as_of,
                     run_id=f"{clean_run_id}_src",
                     record_kind=in_rk,
                     allow_network=allow_network,
@@ -1054,6 +1057,7 @@ def run_v3_daily_pipeline(
                 policy=pol_obj,
                 budget_db_path=budget_db_for_run,
                 formal_budget_db_path=layout["formal_budget_db"],
+                translation_cache_path=layout["zh_cache_path"],
                 trade_date=td,
                 as_of_utc=cutoff_utc,
                 run_id=clean_run_id,
