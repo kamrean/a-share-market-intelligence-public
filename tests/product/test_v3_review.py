@@ -949,6 +949,75 @@ class V3ReviewPipelineTests(unittest.TestCase):
             self.assertIn("extra_unknown=1", rep_unk["audit"]["degraded_reason"])
             self.assertNotIn("secret_custom_key_xyz", rep_unk["audit"]["degraded_reason"])
 
+            # Live DeepSeek regression: omitting supporting_event_ids on an observe/no-catalyst candidate normalizes to []
+            # and remains strictly fail-closed (L2 without catalyst is clamped to L3 observe by post-LLM adjudicator!)
+            calls_omit = {"n": 0}
+
+            def _omit_supp_transport(_req):
+                calls_omit["n"] += 1
+                if calls_omit["n"] == 1:
+                    return _make_deepseek_response(
+                        {
+                            "today_events": [
+                                {
+                                    "event_id": eid_cat,
+                                    "headline": "全市场宏观政策落地",
+                                    "impact_summary": "对整体流动性预期构成阶段性影响。",
+                                    "affected_sectors": [],
+                                }
+                            ],
+                            "sector_candidates": [
+                                {
+                                    "sector_code": sc_bull,
+                                    "proposed_level": "L2",
+                                    "thesis": "短线量价转强但缺乏支撑事件。",
+                                    "trigger_condition": "等待明确催化落地。",
+                                    "invalidation_condition": "量能回落跌破支撑。",
+                                    "risk_note": "无事件确认须保持观望。",
+                                }
+                            ],
+                        }
+                    )
+                return _make_deepseek_response(
+                    {
+                        "verdicts": [
+                            {
+                                "sector_code": sc_bull,
+                                "decision": "APPROVE",
+                                "counterargument": "缺乏已确认催化支撑。",
+                                "risk_reason": "仅维持观察。",
+                            }
+                        ],
+                        "event_verdicts": [
+                            {
+                                "event_id": eid_cat,
+                                "verdict": "KEEP",
+                                "reason": "重要全市场宏观事件保留展示。",
+                            }
+                        ],
+                    }
+                )
+
+            rep_omit = run_v3_review_pipeline(
+                market_store=m_path,
+                event_store=e_path,
+                policy=pol,
+                budget_db_path=root / "b_omit.sqlite3",
+                trade_date=eval_td,
+                as_of_utc=as_of_utc,
+                run_id="r-omit-supp",
+                record_kind="formal",
+                calendar=cal,
+                transport=_omit_supp_transport,
+                clock=lambda: datetime(2026, 12, 11, 9, 0, 0, tzinfo=timezone.utc),
+            )
+            self.assertEqual(rep_omit["execution_mode"], "v3_three_role_adjudicated")
+            self.assertEqual(rep_omit["approved_cards"], [])
+            self.assertEqual(len(rep_omit["approved_today_events"]), 1)
+            self.assertEqual(rep_omit["approved_today_events"][0]["affected_sectors"], [])
+            bull_omit_row = next(r for r in rep_omit["sector_rows_31"] if r["sector_code"] == sc_bull)
+            self.assertEqual(bull_omit_row["final_level"], "L3")
+
     def test_v31_non_formal_pending_tier_b_role0_reuses_three_role_reservation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -74,8 +74,8 @@ _ROLE1_V3_SYSTEM_PROMPT = """你是 A 股盘后研究分析师（V3 Role 1）。
    - 顶层必填键：today_events（0..5 项数组）、sector_candidates（0..3 项数组）；
    - 顶层可选键：仅当输入含非空 upcoming_translation_items 时，一并返回 upcoming_titles_zh（对象，键为对应 event_id，值为简体中文标题）；无待译条目时省略或返回 {}。
    - 特别注意字段名映射：输入 events 里的 title/summary/impact_sectors 必须严格转换为 today_events 中的 headline/impact_summary/affected_sectors，禁止照抄输入键名或增删任何键！
-   - today_events 每项键必须恰为 4 个：event_id（取自输入 events）、headline（非空简体中文<=300字）、impact_summary（非空简体中文<=400字）、affected_sectors（非空 SW_* 字符串数组）。
-   - sector_candidates 每项键必须恰为 7 个：sector_code（SW_* 代码）、proposed_level（"L1"/"L2"/"L3"/"L4"/"L5"）、thesis、trigger_condition、invalidation_condition、supporting_event_ids（取自输入 events 的字符串数组，无则 []）、risk_note（各文本非空简体中文<=500字）。
+   - today_events 每项键必须恰为 4 个：event_id（取自输入 events）、headline（非空简体中文<=300字）、impact_summary（非空简体中文<=400字）、affected_sectors（数组，元素必须严格取自输入 sectors 里的合法 SW_* 代码，禁止填中文板块名或自造 SW_MACRO/ALL；若为全市场宏观事件无特定申万行业则返回 []）。
+   - sector_candidates 每项键必须恰为 7 个：sector_code（SW_* 代码）、proposed_level（"L1"/"L2"/"L3"/"L4"/"L5"）、thesis、trigger_condition、invalidation_condition、supporting_event_ids（取自输入 events 的字符串数组，无支撑事件时必须显式输出 []，不可省略该键）、risk_note（各文本非空简体中文<=500字）。若当日所有板块均维持 L3 观察且无值得单列候选项，sector_candidates 可直接返回 []。
 合法输出 JSON 示例：
 {"today_events":[{"event_id":"ev3-0123456789abcdef","headline":"政策明确行业升级支持方案","impact_summary":"相关政策落地强化板块中期需求预期。","affected_sectors":["SW_ELECTRONICS"]}],"sector_candidates":[{"sector_code":"SW_ELECTRONICS","proposed_level":"L2","thesis":"量价同步走强且有已确认政策催化支撑。","trigger_condition":"板块成交额维持五日均额上方并延续相对强势。","invalidation_condition":"板块放量转弱或跌破短期支撑位。","supporting_event_ids":["ev3-0123456789abcdef"],"risk_note":"需防范短期涨幅偏大后的获利回吐波动。"}],"upcoming_titles_zh":{}}"""
 
@@ -273,8 +273,11 @@ def _validate_v3_role1_response(
                 raise Invalid(f"role1_unknown_or_duplicate_event_id:{eid}")
             seen_ev.add(eid)
             aff = row["affected_sectors"]
-            if type(aff) is not list or not aff or not all(type(s) is str and s in valid_sectors for s in aff):
-                raise Invalid("role1_invalid_affected_sectors")
+            if type(aff) is not list:
+                raise Invalid("role1_invalid_affected_sectors:not_list")
+            bad_aff = [s for s in aff if type(s) is not str or s not in valid_sectors]
+            if bad_aff:
+                raise Invalid(f"role1_invalid_affected_sectors:invalid_count={len(bad_aff)}")
             cleaned_events.append(
                 {
                     "event_id": eid,
@@ -286,20 +289,20 @@ def _validate_v3_role1_response(
 
         cleaned_cands: list[dict[str, Any]] = []
         seen_secs: set[str] = set()
-        expected_cand_keys = {
+        required_cand_keys = {
             "sector_code",
             "proposed_level",
             "thesis",
             "trigger_condition",
             "invalidation_condition",
-            "supporting_event_ids",
             "risk_note",
         }
+        expected_cand_keys = required_cand_keys | {"supporting_event_ids"}
         for row in candidates:
             if not isinstance(row, dict):
                 raise Invalid("role1_invalid_candidate_keys:not_object")
             row_keys = set(row.keys())
-            if row_keys != expected_cand_keys:
+            if not (row_keys == expected_cand_keys or row_keys == required_cand_keys):
                 raise Invalid(f"role1_invalid_candidate_keys:{_format_key_diff(row_keys, expected_cand_keys)}")
             sc = text(row["sector_code"], "sector_code", 64).strip()
             if sc not in valid_sectors or sc in seen_secs:
@@ -308,7 +311,7 @@ def _validate_v3_role1_response(
             lvl = text(row["proposed_level"], "proposed_level", 16).strip()
             if lvl not in allowed_levels:
                 raise Invalid(f"role1_invalid_level:{lvl}")
-            s_evs = row["supporting_event_ids"]
+            s_evs = row.get("supporting_event_ids", [])
             if type(s_evs) is not list or not all(type(e) is str and e.strip() for e in s_evs):
                 raise Invalid("role1_invalid_supporting_event_ids")
             clean_supp = [e.strip() for e in s_evs]

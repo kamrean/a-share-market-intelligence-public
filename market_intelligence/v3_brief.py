@@ -971,7 +971,7 @@ def render_v3_brief(
     if rendered_today_events:
         b3_lines.append("## 今日重要事件")
         for ev in rendered_today_events:
-            aff_zh = "、".join(sec_name_map.get(sc, sc) for sc in ev.get("affected_sectors") or ())
+            aff_zh = "、".join(sec_name_map.get(sc, sc) for sc in ev.get("affected_sectors") or ()) or "全市场"
             b3_lines.append(f"- 【{ev['headline']}】关联板块：{aff_zh}｜影响判断：{ev['impact_summary']}")
 
     # --- Block 4: 板块数据 (Daily Top 5 gainers + Top 3 losers; full 31 sectors preserved in eval_payload) ---
