@@ -61,6 +61,7 @@ MAX_PAGE_COUNT = 65536
 DATABASE_LIMIT = 268435456  # 256 MiB
 EVAL_SCHEMA_VERSION = 1
 TOP3_RANKING_VERSION = "v3_s3_rank_v1"
+FORMAL_TOP3_RANKING_VERSION = "v3_s5a_f10_adjudicated_v1"
 
 _ZERO = Decimal("0")
 _ONE = Decimal("1")
@@ -1101,6 +1102,180 @@ def _adjudication_to_31_rows(
     return ranked
 
 
+def build_formal_eval_rows_31(
+    *,
+    review_report: Mapping[str, Any],
+    frozen: FrozenV3EvalInputs,
+    taxonomy: V2Taxonomy | None = None,
+) -> list[dict[str, Any]]:
+    """Convert S5a review_report sector_rows_31 into validated S3 formal eval rows without re-ranking."""
+    if not isinstance(review_report, Mapping):
+        raise Invalid("review_report_must_be_mapping")
+    if str(review_report.get("trade_date") or "") != frozen.trade_date:
+        raise Invalid("formal_eval_trade_date_mismatch")
+    rep_cutoff = normalize_utc_key(str(review_report.get("as_of_utc") or ""))
+    if rep_cutoff != frozen.as_of_utc:
+        raise Invalid("formal_eval_as_of_utc_mismatch")
+    if str(review_report.get("content_fingerprint") or "") != frozen.content_fingerprint:
+        raise Invalid("formal_eval_content_fingerprint_mismatch")
+
+    tax = taxonomy if taxonomy is not None else load_v2_taxonomy()
+    raw_rows = review_report.get("sector_rows_31")
+    if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes)):
+        raise Invalid("formal_eval_missing_sector_rows_31")
+    s3_report = review_report.get("stage3_report")
+    if not isinstance(s3_report, Mapping):
+        raise Invalid("formal_eval_missing_stage3_report")
+
+    review_by_code: dict[str, Mapping[str, Any]] = {}
+    for raw in raw_rows:
+        if not isinstance(raw, Mapping):
+            raise Invalid("formal_eval_sector_row_not_mapping")
+        sc = str(raw.get("sector_code") or "")
+        if sc in review_by_code:
+            raise Invalid(f"duplicate_formal_review_sector:{sc}")
+        review_by_code[sc] = raw
+
+    adj_by_code: dict[str, Mapping[str, Any]] = {}
+    for adj in s3_report.get("sector_adjudications", ()):
+        if not isinstance(adj, Mapping):
+            raise Invalid("formal_eval_adjudication_not_mapping")
+        sc = str(adj.get("sector_code") or "")
+        adj_by_code[sc] = adj
+
+    seen_ranks: set[int] = set()
+    rows_out: list[dict[str, Any]] = []
+    for entry in tax.sectors:
+        sc = entry.sector_code
+        if sc not in review_by_code:
+            raise Invalid(f"missing_formal_review_sector:{sc}")
+        if sc not in adj_by_code:
+            raise Invalid(f"missing_sector_adjudication:{sc}")
+        rrow = review_by_code[sc]
+        adj = adj_by_code[sc]
+        pv = adj["price_volume_dimension"]
+        evd = adj["event_dimension"]
+        lock_reasons = list(adj.get("lock_reasons") or ())
+        gate_reasons = [str(x) for x in (rrow.get("gate_reasons") or ())]
+        pv_strength = str(pv["strength"])
+        has_missing_req = pv_strength == "unavailable" or any(
+            str(r).startswith("missing_required_") for r in lock_reasons
+        )
+        qual_bull = list(evd.get("qualified_bull_events") or ())
+        qual_bear = list(evd.get("qualified_bear_events") or ())
+        max_level = str(adj["max_allowed_level"])
+        base_side = str(adj["directional_side"])
+
+        final_level = str(rrow.get("final_level") or "")
+        final_side = str(rrow.get("directional_side") or "")
+        if final_level not in _VALID_LEVELS or final_side not in _VALID_SIDES:
+            raise Invalid(f"invalid_formal_sector_verdict:{sc}:{final_level}:{final_side}")
+        if (final_level == "L3") != (final_side == "observe"):
+            raise Invalid(f"inconsistent_formal_level_side:{sc}:{final_level}:{final_side}")
+        if final_level in ("L1", "L2") and final_side != "buy":
+            raise Invalid(f"inconsistent_formal_buy_side:{sc}:{final_level}:{final_side}")
+        if final_level in ("L4", "L5") and final_side != "sell":
+            raise Invalid(f"inconsistent_formal_sell_side:{sc}:{final_level}:{final_side}")
+        # Enforce pre-LLM S3 max_allowed_level hard cap (P2-2)
+        if final_level != "L3":
+            if max_level == "L3" or final_side != base_side:
+                raise Invalid(f"formal_level_exceeds_s3_cap:{sc}:{final_level}>{max_level}")
+            level_strength = {"L3": 0, "L2": 1, "L4": 1, "L1": 2, "L5": 2}
+            if level_strength[final_level] > level_strength[max_level]:
+                raise Invalid(f"formal_level_exceeds_s3_strength:{sc}:{final_level}>{max_level}")
+
+        in_top3 = bool(rrow.get("in_top3"))
+        top3_rank = rrow.get("top3_rank")
+        status = str(rrow.get("status") or "")
+        if status not in _VALID_ROW_STATUSES:
+            raise Invalid(f"invalid_formal_row_status:{sc}:{status}")
+        if in_top3:
+            if final_side == "observe" or status != "selected":
+                raise Invalid(f"invalid_formal_top3_row:{sc}:{status}:{final_side}")
+            if type(top3_rank) is not int or top3_rank not in (1, 2, 3):
+                raise Invalid(f"invalid_formal_top3_rank:{sc}:{top3_rank!r}")
+            if top3_rank in seen_ranks:
+                raise Invalid(f"duplicate_formal_top3_rank:{top3_rank}")
+            seen_ranks.add(top3_rank)
+        else:
+            if top3_rank is not None:
+                raise Invalid(f"non_top3_has_rank:{sc}:{top3_rank!r}")
+            if status == "selected":
+                raise Invalid(f"non_top3_marked_selected:{sc}")
+
+        risk_verdict = str(rrow.get("risk_verdict") or "KEEP")
+        s5a_gate_stage = str(rrow.get("gate_stage") or "")
+        anchor_sec = frozen.anchor_sector_closes.get(sc)
+        anchor_bench = frozen.anchor_bench_close
+
+        def _formal_side_gate_stage(side: str) -> str:
+            effective_verdict = (
+                "DOWNGRADE_TO_OBSERVE"
+                if (
+                    risk_verdict in ("DOWNGRADE_TO_OBSERVE", "REJECT", "RISK_ABSENT")
+                    or s5a_gate_stage == "risk_downgraded_or_rejected"
+                    or "role2_event_verdict_removed_last_catalyst" in gate_reasons
+                )
+                else risk_verdict
+            )
+            stage = _gate_stage_for_side(
+                side=side,
+                pv_strength=pv_strength,
+                has_missing_req=has_missing_req,
+                has_qualified_bull=bool(qual_bull),
+                has_qualified_bear=bool(qual_bear),
+                risk_verdict=effective_verdict,
+                final_side=final_side,
+                in_top3=in_top3,
+            )
+            if (
+                stage == "risk_downgraded_or_rejected"
+                and risk_verdict == "NOT_PROPOSED"
+                and s5a_gate_stage == "top3_truncated"
+                and side == base_side
+                and "role2_event_verdict_removed_last_catalyst" not in gate_reasons
+            ):
+                return "top3_truncated"
+            return stage
+
+        gate_block_code = (
+            lock_reasons[0]
+            if lock_reasons
+            else (gate_reasons[0] if (status != "selected" and gate_reasons) else None)
+        )
+        rows_out.append(
+            {
+                "sector_code": sc,
+                "name_zh": entry.name_zh,
+                "status": status,
+                "formula_eligible": (not has_missing_req) and pv_strength != "neutral",
+                "pv_strength": pv_strength,
+                "max_allowed_level": max_level,
+                "effective_s3_cap_after_r2": str(rrow.get("effective_s3_cap_after_r2") or max_level),
+                "risk_verdict": risk_verdict,
+                "final_level": final_level,
+                "directional_side": final_side,
+                "in_top3": in_top3,
+                "top3_rank": top3_rank,
+                "f6_rs_5d": pv.get("f6_rs_5d"),
+                "lock_reasons": lock_reasons,
+                "gate_reasons": gate_reasons,
+                "tier_downgrade_reasons": list(adj.get("tier_downgrade_reasons") or ()),
+                "gate_block_code": gate_block_code,
+                "has_qualified_bull": bool(qual_bull),
+                "has_qualified_bear": bool(qual_bear),
+                "event_confirmed_count": len(qual_bull) + len(qual_bear),
+                "buy_gate_stage": _formal_side_gate_stage("buy"),
+                "sell_gate_stage": _formal_side_gate_stage("sell"),
+                "anchor_sector_close": decimal_to_str(anchor_sec) if anchor_sec is not None else None,
+                "anchor_bench_close": decimal_to_str(anchor_bench) if anchor_bench is not None else None,
+                "ranking_version": FORMAL_TOP3_RANKING_VERSION,
+            }
+        )
+
+    return _validate_sector_rows_31(rows_out, tax)
+
+
 def _apply_builtin_candidate(
     candidate_id: str,
     baseline_adj: Mapping[str, Any],
@@ -1280,6 +1455,7 @@ def record_evaluation(
     llm_posts_used: int = 0,
     candidate_arm_id: str | None = None,
     baseline_arm_id: str = "v2_baseline",
+    ranking_version: str = TOP3_RANKING_VERSION,
     root: str | Path | None = None,
     eval_db: str | Path | None = None,
     calendar: TradingCalendar | None = None,
@@ -1288,6 +1464,7 @@ def record_evaluation(
 ) -> dict[str, Any]:
     """Persist frozen 31-sector evaluations under per-kind table & dir isolation with advisory locking."""
     rk = _validate_record_kind(record_kind, "record_kind")
+    rank_ver = _validate_safe_id(ranking_version, "ranking_version")
     if frozen.allow_backfill_replay and rk != "replay":
         raise Invalid(f"backfill_replay_requires_replay_record_kind:{rk}")
     if type(llm_posts_used) is not int or llm_posts_used < 0:
@@ -1353,7 +1530,7 @@ def record_evaluation(
         "content_fingerprint": frozen.content_fingerprint,
         "baseline_arm_id": baseline_arm_id,
         "candidate_arm_id": candidate_arm_id,
-        "top3_ranking_version": TOP3_RANKING_VERSION,
+        "top3_ranking_version": rank_ver,
         "llm_posts_used": llm_posts_used,
         "target_dates_by_horizon": {f"T+{h}": target_by_h[h] for h in horizons},
         "arms": {
@@ -1429,7 +1606,7 @@ def record_evaluation(
                         frozen.content_fingerprint,
                         baseline_arm_id,
                         candidate_arm_id,
-                        TOP3_RANKING_VERSION,
+                        rank_ver,
                         llm_posts_used,
                         artifact_sha,
                         "frozen",
