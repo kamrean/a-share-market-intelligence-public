@@ -42,6 +42,8 @@ from .v3_event_store import (
     ALLOWED_RESOLVED_DIRECTIONS,
     ALLOWED_TIER_A_OFFICIAL_SOURCES,
     V3EventStore,
+    is_material_corporate_event_title,
+    is_routine_corporate_governance_noise,
     strip_stock_codes_for_sector_aggregation,
 )
 from .v3_transport import (
@@ -2350,13 +2352,29 @@ def select_block6_upcoming_events(
         record_kind=record_kind,
     )
     excluded = set(today_realized_event_ids)
-    eligible = [
+    prelim = [
         item
         for item in res["due_reminders"]
         if item["event_id"] not in excluded
         and item["impact_level"] in min_impact_levels
         and (item["impact_level"] == "high" or bool(item["impact_sectors"]))
     ]
+    source_ids_by_event = event_store.load_event_source_ids_as_of(
+        [str(it["event_id"]) for it in prelim if it["impact_level"] != "high"],
+        as_of_utc=as_of_utc,
+        record_kind=record_kind,
+    )
+    eligible: list[dict[str, Any]] = []
+    for item in prelim:
+        if item["impact_level"] != "high":
+            title_s = str(item.get("title") or "")
+            ev_sources = source_ids_by_event.get(str(item["event_id"]), frozenset())
+            if ev_sources == frozenset({"cninfo_disclosure"}):
+                if not is_material_corporate_event_title(title_s):
+                    continue
+            elif is_routine_corporate_governance_noise(title_s):
+                continue
+        eligible.append(item)
     eligible.sort(
         key=lambda x: (
             -_IMPACT_WEIGHT.get(str(x["impact_level"]), 0),

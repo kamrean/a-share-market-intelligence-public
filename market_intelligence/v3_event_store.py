@@ -20,20 +20,141 @@ from .v2_event_ingest import SHANGHAI_TZ, resolve_impact_sectors
 from .v2_event_store import TradingCalendar
 from .v3_transport import normalize_utc_key, sanitize_utf8_text
 
-_CNINFO_PREFIX_SHELL_RE = re.compile(r"^\s*[\[【][0-9A-Za-z]{4,10}\s+[^\]】\n]{1,32}[\]】]\s*")
+_CNINFO_PREFIX_SHELL_RE = re.compile(
+    r"^\s*[\[【]\s*[0-9A-Za-z]{4,10}(?:\s*\.\s*(?:SH|SZ|BJ|HK))?\s+([^\]】\n]{1,128}?)\s*[\]】]\s*",
+    re.IGNORECASE,
+)
 _SIX_DIGIT_STOCK_RE = re.compile(
     r"(?<!\d)(?:\d{6}\s*\.\s*(?:SH|SZ|BJ|HK)|"
     r"(?:00[0-4]\d{3}|200\d{3}|30[0-9]\d{3}|60[0-5]\d{3}|68[89]\d{3}|900\d{3}|8[2378]\d{4}|43\d{4}|920\d{3}))(?!\d)",
     re.IGNORECASE,
 )
+_ENTITY_LONG_DIGIT_RE = re.compile(r"\d{6,}")
+
+# Material corporate catalysts vs routine company-governance / intermediary noise (CNINFO & Block 6 filter)
+_CRITICAL_CORPORATE_OVERRIDE_RE = re.compile(
+    r"(?:"
+    r"重大资产重组|发行股份购买资产|吸收合并|要约收购|借壳|控制权变更|实际控制人变更|实控人变更|"
+    r"立案调查|立案告知书|行政处罚|终止上市|退市风险|退市风险警示|其他风险警示|"
+    r"破产重整|预重整|破产清算|重整计划"
+    r")"
+)
+_ROUTINE_INTERMEDIARY_DOC_RE = re.compile(
+    r"(?:"
+    r"受托管理事务报告|定期现场检查报告|法律意见书|核查意见|鉴证报告|专项说明|"
+    r"募集资金.{0,16}(?:存放|置换|补流|现金管理|临时补充流动资金|借款|专户|专项账户)|"
+    r"不提前赎回|不向下修正|到期兑付暨摘牌|业绩说明会"
+    r")"
+)
+_MATERIAL_CORPORATE_EVENT_RE = re.compile(
+    r"(?:"
+    r"业绩预告|业绩快报|"
+    r"(?:年度报告|半年度报告|季度报告)(?!.{0,6}(?:摘要|更正|补充|业绩说明会|说明会|推介会|沟通会|预约披露|披露提示|英文版))|"
+    r"财务业绩|业绩大幅|扭亏为盈|净利润预增|净利润预减|预增公告|预亏公告|"
+    r"重大资产重组|发行股份购买资产|吸收合并|要约收购|借壳|控制权变更|实际控制人变更|实控人变更|"
+    r"重大资产收购|重大资产出售|重组预案|重组草案|并购重组|"
+    r"扩产|投产|新建产能|产线建设|重大项目|重大合同|重大中标|重大签约|战略合作协议|"
+    r"技术突破|核心技术|临床试验|新药获批|药品注册|获批上市|医疗器械注册证|医疗器械生产许可证|"
+    r"向特定对象发行|定向增发|定增预案|"
+    r"立案调查|立案告知书|行政处罚|终止上市|退市风险|退市风险警示|其他风险警示|"
+    r"破产重整|预重整|破产清算|重整计划|重大诉讼|重大仲裁|停牌|复牌"
+    r")"
+)
+_ROUTINE_CORPORATE_GOVERNANCE_RE = re.compile(
+    r"(?:"
+    r"投资者关系活动记录表|投资者活动关系记录表|调研活动信息|业绩说明会|集体接待日|"
+    r"选举董事长|选举副董事长|董事会专门委员会|聘任高级管理人员|聘任副总经理|聘任总经理|"
+    r"聘任财务总监|聘任董事会秘书|证券事务代表|内部审计负责人|董事会换届|监事会换届|"
+    r"职工代表董事|职工代表监事|独立董事(?:辞职|离任|提名人声明|候选人声明)|"
+    r"(?:董事|监事|高管|总经理|副总经理|财务总监|董事会秘书)(?:辞职|离任)|"
+    r"补选.{0,8}(?:董事|监事)|任职资格.{0,6}审查意见|购买责任保险|"
+    r"股权激励计划|股票期权|限制性股票|归属期|归属结果|行权结果|股份上市|限售股上市|解除限售|员工持股计划|"
+    r"召开.{0,20}股东(?:大)?会的(?:通知|提示性公告)|股东(?:大)?会(?:决议|法律意见书)|"
+    r"董事会.{0,12}决议|监事会.{0,12}决议|"
+    r"对外担保|提供担保|委托理财|现金管理|募集资金|修订.{0,12}(?:章程|制度)|更正公告|补充公告|"
+    r"问询函回复|异动公告|股票交易异常波动|股票交易风险提示|权益分派|分红派息|"
+    r"回购.{0,12}(?:进展|方案|贷款|首次回购)|减持计划|减持进展|"
+    r"股份质押|解除质押|续聘会计师事务所|变更审计项目合伙人|变更办公地址|变更公司电子邮箱|变更证券简称|"
+    r"获得政府补助|获得发明专利证书|受托管理事务报告|定期现场检查报告|日常关联交易|"
+    r"不提前赎回|不向下修正|到期兑付暨摘牌|翌日披露报表|外汇套期保值|综合授信额度|问责制度|管理办法"
+    r")"
+)
+
+
+def _sanitize_cninfo_entity_slot(raw_entity: str) -> str | None:
+    """Strip stock codes and any 6+ consecutive digits from a CNINFO entity name slot."""
+    ent = _SIX_DIGIT_STOCK_RE.sub("", raw_entity)
+    ent = _ENTITY_LONG_DIGIT_RE.sub("", ent)
+    ent = ent.strip(" ：:[]【】-—–·")
+    ent = " ".join(ent.split()).strip()
+    if not ent or not re.search(r"[\u4e00-\u9fffA-Za-z]", ent):
+        return None
+    return ent
+
+
+def _unwrap_cninfo_prefix_shells(normalized: str) -> tuple[list[str], str]:
+    """Peel all leading `[code name]` shells deterministically so repeated calls are strictly idempotent."""
+    entities: list[str] = []
+    cur = normalized
+    while True:
+        m = _CNINFO_PREFIX_SHELL_RE.match(cur)
+        if not m or m.end() <= 0:
+            break
+        ent = _sanitize_cninfo_entity_slot(m.group(1))
+        if ent and ent not in entities:
+            entities.append(ent)
+        cur = cur[m.end():].lstrip(" ：:-—–·")
+    return entities, cur
+
+
+def extract_cninfo_entity_name(text_val: str) -> str | None:
+    """Extract clean Chinese/Latin company short name from leading `[code name]` wrapper without 6+ digit codes."""
+    normalized = unicodedata.normalize("NFKC", sanitize_utf8_text(text_val or ""))
+    entities, _ = _unwrap_cninfo_prefix_shells(normalized)
+    return entities[0] if entities else None
 
 
 def strip_stock_codes_for_sector_aggregation(text_val: str) -> str:
-    """Remove [code name] wrapper and 6-digit stock tickers (including NFKC fullwidth) before CNINFO ingestion."""
+    """Strip 6-digit stock codes (including NFKC fullwidth) while PRESERVING company/institution names from `[code name]`."""
     normalized = unicodedata.normalize("NFKC", sanitize_utf8_text(text_val or ""))
-    cleaned = _CNINFO_PREFIX_SHELL_RE.sub("", normalized)
+    entities, rest = _unwrap_cninfo_prefix_shells(normalized)
+    if entities:
+        prefix = " / ".join(entities)
+        if not rest:
+            cleaned = prefix
+        elif rest.startswith(entities[0]) and len(entities) == 1:
+            cleaned = rest
+        else:
+            cleaned = f"{prefix} - {rest}"
+    else:
+        cleaned = rest
     cleaned = _SIX_DIGIT_STOCK_RE.sub("[相关标的]", cleaned)
     return " ".join(cleaned.split()).strip()
+
+
+def is_material_corporate_event_title(title: str) -> bool:
+    """Return True when a corporate announcement title reflects material earnings, M&A, capacity, or regulatory impact."""
+    clean = strip_stock_codes_for_sector_aggregation(str(title or ""))
+    if not clean:
+        return False
+    if _ROUTINE_INTERMEDIARY_DOC_RE.search(clean) and not _CRITICAL_CORPORATE_OVERRIDE_RE.search(clean):
+        return False
+    return bool(_MATERIAL_CORPORATE_EVENT_RE.search(clean))
+
+
+def is_routine_corporate_governance_noise(title: str) -> bool:
+    """Return True for routine single-company governance disclosures (IR notes, board elections, routine vesting) lacking material catalysts."""
+    clean = strip_stock_codes_for_sector_aggregation(str(title or ""))
+    if not clean or is_material_corporate_event_title(clean):
+        return False
+    return bool(_ROUTINE_CORPORATE_GOVERNANCE_RE.search(clean))
+
+
+def classify_cninfo_impact_level(title: str) -> str:
+    """Classify CNINFO corporate disclosures: only material earnings/M&A/capacity/regulatory items get `medium`; routine/ordinary items get `low`."""
+    if is_material_corporate_event_title(title):
+        return "medium"
+    return "low"
 
 
 def sanitize_cninfo_locator(raw_url: str, ev_digest: str) -> str:
@@ -1654,6 +1775,37 @@ class V3EventStore:
                 }
             )
         return out
+
+    def load_event_source_ids_as_of(
+        self,
+        event_ids: Sequence[str],
+        *,
+        as_of_utc: str,
+        record_kind: str = "formal",
+    ) -> dict[str, frozenset[str]]:
+        """Point-in-time read-only lookup of visible evidence source_ids per event_id at received_at_utc <= cutoff."""
+        if record_kind not in ALLOWED_RECORD_KINDS:
+            raise Invalid(f"invalid_record_kind:{record_kind}")
+        clean_ids = sorted({str(eid).strip() for eid in event_ids if str(eid).strip()})
+        if not clean_ids:
+            return {}
+        cutoff = normalize_utc_key(as_of_utc)
+        grouped: dict[str, set[str]] = {eid: set() for eid in clean_ids}
+        chunk_size = 400
+        for i in range(0, len(clean_ids), chunk_size):
+            chunk = clean_ids[i : i + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = self.db.execute(
+                f"""
+                SELECT event_id, source_id
+                FROM v3_event_evidence
+                WHERE record_kind = ? AND received_at_utc <= ? AND event_id IN ({placeholders})
+                """,
+                [record_kind, cutoff, *chunk],
+            ).fetchall()
+            for r in rows:
+                grouped[str(r["event_id"])].add(str(r["source_id"]))
+        return {eid: frozenset(sids) for eid, sids in grouped.items()}
 
     def query_due_reminders(
         self,

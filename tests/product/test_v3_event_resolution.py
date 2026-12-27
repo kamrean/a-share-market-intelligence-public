@@ -33,7 +33,16 @@ from market_intelligence.v3_event_resolution import (
     run_role0_triage,
     select_block6_upcoming_events,
 )
-from market_intelligence.v3_event_store import DATABASE_LIMIT, MAX_PAGE_COUNT, V3EventStore, strip_stock_codes_for_sector_aggregation
+from market_intelligence.v3_event_store import (
+    DATABASE_LIMIT,
+    MAX_PAGE_COUNT,
+    V3EventStore,
+    classify_cninfo_impact_level,
+    extract_cninfo_entity_name,
+    is_material_corporate_event_title,
+    is_routine_corporate_governance_noise,
+    strip_stock_codes_for_sector_aggregation,
+)
 from market_intelligence.v3_market_store import V3MarketStore
 from market_intelligence.v3_sources import (
     _candidate_to_v3_event_dict,
@@ -1303,10 +1312,10 @@ class V3EventResolutionTests(unittest.TestCase):
             tmp_p = Path(tmp)
             ts = "2026-12-18T08:00:00Z"
 
-            # 1. P0-01 & P0-02 & P1-02: CJK leak regex, strict event_id, secret reflection in HTTP 200, NFKC fullwidth CNINFO strip, duplicate normalized license keys, recipient hard-lock
+            # 1. P0-01 & P0-02 & P1-02: CJK leak regex, strict event_id, secret reflection in HTTP 200, NFKC fullwidth CNINFO strip (preserving entity name), duplicate normalized license keys, recipient hard-lock
             self.assertEqual(
                 strip_stock_codes_for_sector_aggregation("［６００５１９　贵州茅台］ ６００５１９．ＳＨ 发布"),
-                "[相关标的] 发布",
+                "贵州茅台 - [相关标的] 发布",
             )
             self.assertTrue(_V3_LEAK_RE.search("中文sk-secret12345678"))
             self.assertTrue(_scan_role0_prompt_clean([{"event_id": "600519.SH", "title": "测试", "summary": "摘要"}]))
@@ -7638,3 +7647,276 @@ class V3EventResolutionTests(unittest.TestCase):
                     row_p = est_p.load_events_as_of(ts)[0]
                     self.assertEqual(row_p["actual_event_date"], exp_date, ttl)
                     self.assertEqual(row_p["action"], exp_action, ttl)
+
+    def test_v31_cninfo_preserves_entity_name_and_filters_routine_governance_from_block6(self):
+        # 1. Company/institution name preserved while stripping 6-digit stock codes (including exchange suffixes & NFKC fullwidth)
+        self.assertEqual(extract_cninfo_entity_name("[002371 北方华创] 关于2026年度业绩预告的公告"), "北方华创")
+        self.assertEqual(extract_cninfo_entity_name("[600519.SH 贵州茅台] 2026年半年度报告"), "贵州茅台")
+        self.assertEqual(extract_cninfo_entity_name("［６００５１９　贵州茅台］ 年度报告"), "贵州茅台")
+        self.assertIsNone(extract_cninfo_entity_name("[000001 600519] 仅数字占位"))
+        self.assertEqual(
+            strip_stock_codes_for_sector_aggregation("[002371 北方华创] 关于选举董事长的公告"),
+            "北方华创 - 关于选举董事长的公告",
+        )
+        # Strictly idempotent under NFKC (f(f(x)) == f(x)) and no duplicate entity prefix
+        once = strip_stock_codes_for_sector_aggregation("[002371 北方华创] 关于2026年度业绩预告的公告")
+        self.assertEqual(once, "北方华创 - 关于2026年度业绩预告的公告")
+        self.assertEqual(strip_stock_codes_for_sector_aggregation(once), once)
+        self.assertEqual(
+            strip_stock_codes_for_sector_aggregation("[002371 北方华创] 北方华创 - 关于2026年度业绩预告的公告"),
+            "北方华创 - 关于2026年度业绩预告的公告",
+        )
+        self.assertEqual(
+            strip_stock_codes_for_sector_aggregation("[000001 600519] 300750 公告"),
+            "[相关标的] 公告",
+        )
+        self.assertEqual(
+            strip_stock_codes_for_sector_aggregation("[600519.SH 贵州茅台] 产能扩产项目公告"),
+            "贵州茅台 - 产能扩产项目公告",
+        )
+        # Codex R1 P1-1/P1-2: nested shells stay strictly idempotent & 6+ digit malicious slots never leak
+        nested = "[002371 600519] [09988 阿里巴巴] 关于半导体业绩预告的公告"
+        nested_once = strip_stock_codes_for_sector_aggregation(nested)
+        self.assertEqual(nested_once, "阿里巴巴 - 关于半导体业绩预告的公告")
+        self.assertEqual(strip_stock_codes_for_sector_aggregation(nested_once), nested_once)
+        self.assertEqual(extract_cninfo_entity_name(nested), "阿里巴巴")
+        self.assertEqual(extract_cninfo_entity_name("[002371 １２３４５６北方华创] 公告"), "北方华创")
+        self.assertEqual(
+            strip_stock_codes_for_sector_aggregation("[002371 １２３４５６北方华创] 公告"),
+            "北方华创 - 公告",
+        )
+        self.assertNotIn("600519", strip_stock_codes_for_sector_aggregation("[002371 ６００５１９３Ｍ] 公告"))
+        self.assertNotIn("600519", extract_cninfo_entity_name("[002371 ６００５１９３Ｍ] 公告") or "")
+        # Codex R2 edge convergence: >8 nested shells & >32-char entity slot stay idempotent and clean
+        deep_nested = "[002371 600519] " * 9 + "[09988 阿里巴巴] 关于业绩预告的公告"
+        deep_once = strip_stock_codes_for_sector_aggregation(deep_nested)
+        self.assertEqual(deep_once, "阿里巴巴 - 关于业绩预告的公告")
+        self.assertEqual(strip_stock_codes_for_sector_aggregation(deep_once), deep_once)
+        long_slot = f"[002371 １２３４５６{'北' * 27}] 公告"
+        self.assertNotIn("123456", strip_stock_codes_for_sector_aggregation(long_slot))
+        self.assertEqual(extract_cninfo_entity_name(long_slot), "北" * 27)
+
+        # 2. Classification: material catalysts vs routine governance, earnings briefings & intermediary compliance filings
+        self.assertEqual(classify_cninfo_impact_level("[002371 北方华创] 2026年年度业绩预告"), "medium")
+        self.assertEqual(classify_cninfo_impact_level("[002371 北方华创] 2025年年度报告"), "medium")
+        # Codex R1 P1-3: annual-report earnings briefing notice MUST NOT be misclassified as full annual report
+        self.assertEqual(
+            classify_cninfo_impact_level(
+                "[002371 北方华创] 关于将于2026年12月25日召开半导体业务2025年年度报告业绩说明会的公告"
+            ),
+            "low",
+        )
+        self.assertTrue(
+            is_routine_corporate_governance_noise(
+                "关于将于2026年12月25日召开半导体业务2025年年度报告业绩说明会的公告"
+            )
+        )
+        self.assertEqual(classify_cninfo_impact_level("[000001 平安银行] 关于筹划重大资产重组停牌的公告"), "medium")
+        self.assertEqual(classify_cninfo_impact_level("[002371 北方华创] 关于收到证监会立案告知书的公告"), "medium")
+        self.assertEqual(classify_cninfo_impact_level("[002528 英飞拓] 深圳英飞拓科技股份有限公司重整计划(草案)"), "medium")
+        self.assertEqual(classify_cninfo_impact_level("[002371 北方华创] 投资者关系活动记录表"), "low")
+        self.assertEqual(classify_cninfo_impact_level("[002371 北方华创] 投资者活动关系记录表"), "low")
+        self.assertEqual(
+            classify_cninfo_impact_level("[601688 华泰证券] 关于选举董事长、董事会专门委员会委员及聘任高级管理人员的公告"),
+            "low",
+        )
+        self.assertEqual(
+            classify_cninfo_impact_level("[002371 北方华创] 关于第四期股权激励计划第二个归属期归属结果暨股份上市的公告"),
+            "low",
+        )
+        self.assertEqual(
+            classify_cninfo_impact_level("[688066 航天宏图] 向不特定对象发行可转换公司债券第十七次临时受托管理事务报告"),
+            "low",
+        )
+        self.assertEqual(
+            classify_cninfo_impact_level(
+                "[600999 招商证券] 招商证券关于使用募集资金向特定对象发行募投项目置换的核查意见"
+            ),
+            "low",
+        )
+        self.assertFalse(is_material_corporate_event_title("关于召开2026年第三次临时股东会的通知"))
+        self.assertTrue(is_routine_corporate_governance_noise("关于召开2026年第三次临时股东会的通知"))
+        self.assertFalse(is_routine_corporate_governance_noise("关于召开临时股东大会审议重大资产重组的通知"))
+        self.assertTrue(is_material_corporate_event_title("关于召开临时股东大会审议重大资产重组的通知"))
+
+        # 3. End-to-end CNINFO parse + ingest preserves entity name & subject, keeps exact_4tuple=False,
+        #    persists low-impact routine items in DB (for future V4 virtual tracking), and filters Block 6 cleanly
+        cal = build_builtin_v3_calendar()
+        ts = "2026-12-23T08:00:00Z"
+        cn_payload = json.dumps(
+            {
+                "announcements": [
+                    {
+                        "secCode": "002371",
+                        "secName": "北方华创",
+                        "announcementTitle": "关于将于2026年12月25日发布2026年度业绩预告及半导体扩产进展的公告",
+                        "announcementTime": 1797984000000,
+                        "adjunctUrl": "finalpage/2026-12-23/mat1.PDF",
+                    },
+                    {
+                        "secCode": "601688",
+                        "secName": "华泰证券",
+                        "announcementTitle": "关于将于2026年12月25日选举董事长、董事会专门委员会委员及聘任高级管理人员的公告",
+                        "announcementTime": 1797984000000,
+                        "adjunctUrl": "finalpage/2026-12-23/gov1.PDF",
+                    },
+                    {
+                        "secCode": "002050",
+                        "secName": "三花智控",
+                        "announcementTitle": "2026年12月25日投资者关系活动记录表（含新能源半导体调研）",
+                        "announcementTime": 1797984000000,
+                        "adjunctUrl": "finalpage/2026-12-23/ir1.PDF",
+                    },
+                    {
+                        "secCode": "002371",
+                        "secName": "600519",
+                        "announcementTitle": "[09988 阿里巴巴] 关于2026年12月25日半导体业务2025年年度报告业绩说明会的公告",
+                        "announcementTime": 1797984000000,
+                        "adjunctUrl": "finalpage/2026-12-23/nested_briefing.PDF",
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with V3EventStore(Path(tmp) / "v3_events.sqlite3", clock=lambda: instant(ts)) as est:
+                st, evs = parse_official_source_body(
+                    "cninfo_disclosure", cn_payload, received_at=ts, run_id="r-v31-cn", taxonomy=est.taxonomy
+                )
+                self.assertEqual(st, "parsed")
+                self.assertEqual(len(evs), 4)
+                by_subj = {e["subject"]: e for e in evs}
+                self.assertEqual(set(by_subj.keys()), {"北方华创", "华泰证券", "三花智控", "阿里巴巴"})
+                for subj, ev in by_subj.items():
+                    self.assertTrue(ev["title"].startswith(f"{subj} - "), ev["title"])
+                    self.assertFalse(ev["exact_4tuple"])
+                    for code in ("002371", "601688", "002050", "600519", "09988"):
+                        self.assertNotIn(code, ev["title"])
+                        self.assertNotIn(code, ev["summary"])
+                self.assertEqual(by_subj["北方华创"]["impact_level"], "medium")
+                self.assertEqual(by_subj["华泰证券"]["impact_level"], "low")
+                self.assertEqual(by_subj["三花智控"]["impact_level"], "low")
+                self.assertEqual(by_subj["阿里巴巴"]["impact_level"], "low")
+
+                # Also seed pre-V3.1 legacy DB rows marked `medium`:
+                # (a) pure CNINFO routine intermediary filing without company prefix
+                legacy_trustee = normalize_to_v3_event(
+                    source_id="cninfo_disclosure",
+                    source_tier="tier_a_official",
+                    source_license="cninfo_public_disclosure",
+                    locator="https://www.cninfo.com.cn/new/disclosure/detail?digest=legacytrustee0001",
+                    title="航天宏图信息技术股份有限公司向不特定对象发行可转换公司债券第十七次临时受托管理事务报告",
+                    summary="可转债临时受托管理事务报告",
+                    published_at=ts,
+                    received_at=ts,
+                    run_id="r-legacy-1",
+                    raw_time_span="2026-12-25",
+                    event_date="2026-12-25",
+                    date_precision="exact_day",
+                    impact_sectors=("SW_DEFENSE",),
+                    impact_level="medium",
+                    taxonomy=est.taxonomy,
+                )
+                # (b) pure CNINFO routine board election wrongly marked medium before V3.1
+                legacy_board = normalize_to_v3_event(
+                    source_id="cninfo_disclosure",
+                    source_tier="tier_a_official",
+                    source_license="cninfo_public_disclosure",
+                    locator="https://www.cninfo.com.cn/new/disclosure/detail?digest=legacyboard00001",
+                    title="关于选举董事长、董事会专门委员会委员及聘任高级管理人员、证券事务代表、内部审计负责人的公告",
+                    summary="常规董事会选举与高管聘任",
+                    published_at=ts,
+                    received_at=ts,
+                    run_id="r-legacy-2",
+                    raw_time_span="2026-12-25",
+                    event_date="2026-12-25",
+                    date_precision="exact_day",
+                    impact_sectors=("SW_NON_BANK_FIN",),
+                    impact_level="medium",
+                    taxonomy=est.taxonomy,
+                )
+                # (c) Tier B fast news reporting routine governance noise
+                fast_noise = normalize_to_v3_event(
+                    source_id="sina_7x24_finance",
+                    source_tier="tier_b_fast_news",
+                    source_license="sina_finance_public_feed",
+                    locator="https://zhibo.sina.com.cn/api/zhibo/feed?id=v31-noise",
+                    title="某上市公司将于2026-12-25召开临时股东会并选举董事长",
+                    summary="快讯转载常规治理事项",
+                    published_at=ts,
+                    received_at=ts,
+                    run_id="r-fast-1",
+                    raw_time_span="2026-12-25",
+                    event_date="2026-12-25",
+                    date_precision="exact_day",
+                    impact_sectors=("SW_NON_BANK_FIN",),
+                    impact_level="medium",
+                    taxonomy=est.taxonomy,
+                )
+                # (d) High-impact macro event (must ALWAYS stay in Block 6)
+                macro_ev = normalize_to_v3_event(
+                    source_id="fed_press",
+                    source_tier="tier_a_official",
+                    source_license="fed_public_official",
+                    locator="https://www.federalreserve.gov/newsevents/pressreleases/monetary20261225a.htm",
+                    title="美联储将于2026年12月25日召开货币政策评估会议",
+                    summary="官方政策安排",
+                    published_at=ts,
+                    received_at=ts,
+                    run_id="r-fed-1",
+                    raw_time_span="2026-12-25",
+                    event_date="2026-12-25",
+                    date_precision="exact_day",
+                    impact_sectors=(),
+                    impact_level="high",
+                    taxonomy=est.taxonomy,
+                )
+                est.ingest_normalized_events([*evs, legacy_trustee, legacy_board, fast_noise, macro_ev], record_kind="formal")
+
+                # All 8 events remain stored in v3_events.sqlite3 (routine ones kept for future V4 tracking; nested shell ingested cleanly without evidence_digest_mismatch)
+                all_stored = est.load_events_as_of(ts, record_kind="formal", active_only=True)
+                self.assertEqual(len(all_stored), 8)
+
+                # Block 6 selects ONLY the high-impact macro event + Northern Huachuang material earnings/capacity event
+                b6 = select_block6_upcoming_events(est, "2026-12-23", cal, as_of_utc=ts, record_kind="formal")
+                b6_titles = [item["title"] for item in b6]
+                self.assertEqual(len(b6), 2, b6_titles)
+                self.assertTrue(any("美联储" in t for t in b6_titles))
+                self.assertTrue(any(t.startswith("北方华创 - ") and "业绩预告" in t for t in b6_titles))
+                self.assertFalse(
+                    any(
+                        k in t
+                        for t in b6_titles
+                        for k in ("选举董事长", "投资者关系", "受托管理事务报告", "业绩说明会")
+                    )
+                )
+
+                # Tier A auto-confirm MUST NOT auto-confirm CNINFO even with subject populated (exact_4tuple=False)
+                ta_res = resolve_tier_a_events(est, trade_date="2026-12-25", as_of_utc="2026-12-25T08:00:00Z", record_kind="formal")
+                self.assertEqual(ta_res["auto_confirmed_count"], 0)
+
+            # 4. Empty Block 6 is cleanly allowed when ONLY routine corporate governance announcements exist
+            with V3EventStore(Path(tmp) / "v3_events_empty_b6.sqlite3", clock=lambda: instant(ts)) as est_empty:
+                only_noise = normalize_to_v3_event(
+                    source_id="cninfo_disclosure",
+                    source_tier="tier_a_official",
+                    source_license="cninfo_public_disclosure",
+                    locator="https://www.cninfo.com.cn/new/disclosure/detail?digest=onlynoise000001",
+                    title="[601688 华泰证券] 关于选举董事长及聘任高级管理人员的公告",
+                    summary="常规治理公告",
+                    published_at=ts,
+                    received_at=ts,
+                    run_id="r-only-noise",
+                    raw_time_span="2026-12-25",
+                    event_date="2026-12-25",
+                    date_precision="exact_day",
+                    impact_sectors=("SW_NON_BANK_FIN",),
+                    impact_level="medium",
+                    taxonomy=est_empty.taxonomy,
+                )
+                est_empty.ingest_normalized_events([only_noise], record_kind="formal")
+                b6_empty = select_block6_upcoming_events(
+                    est_empty, "2026-12-23", cal, as_of_utc=ts, record_kind="formal"
+                )
+                self.assertEqual(b6_empty, [])
