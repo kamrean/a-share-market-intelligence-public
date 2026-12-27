@@ -37,6 +37,8 @@ from .v3_event_store import (
     ALLOWED_TIER_A_OFFICIAL_SOURCES,
     FORBIDDEN_EVENT_SOURCES,
     V3EventStore,
+    classify_cninfo_impact_level,
+    extract_cninfo_entity_name,
     sanitize_cninfo_locator,
     strip_stock_codes_for_sector_aggregation,
 )
@@ -2587,6 +2589,8 @@ def parse_official_source_body(
             raw_span, ev_date, ev_end, dprec = _extract_official_timing_fields(
                 "cninfo_disclosure", item.title, item.published_at
             )
+            cn_entity = extract_cninfo_entity_name(item.title)
+            cn_impact = classify_cninfo_impact_level(item.title)
             ev = normalize_to_v3_event(
                 source_id="cninfo_disclosure",
                 source_tier="tier_a_official",
@@ -2597,11 +2601,12 @@ def parse_official_source_body(
                 published_at=item.published_at,
                 received_at=rec_utc,
                 run_id=run_id,
+                subject=cn_entity,
                 raw_time_span=raw_span,
                 event_date=ev_date,
                 event_date_end=ev_end,
                 date_precision=dprec,
-                impact_level="medium",
+                impact_level=cn_impact,
                 record_kind=record_kind,
                 taxonomy=tax,
             )
@@ -2746,6 +2751,10 @@ def import_v1_news_evidence_db(
                     sid, row["title"], row["published_at"]
                 )
                 subj, act, obj, rep = _extract_official_4tuple(sid, row["title"], row["published_at"])
+                imp_lvl = "unknown"
+                if sid == "cninfo_disclosure":
+                    subj = extract_cninfo_entity_name(row["title"])
+                    imp_lvl = classify_cninfo_impact_level(row["title"])
                 ev = normalize_to_v3_event(
                     source_id=sid,
                     source_tier="tier_a_official",
@@ -2764,6 +2773,7 @@ def import_v1_news_evidence_db(
                     event_date=ev_date,
                     event_date_end=ev_end,
                     date_precision=dprec,
+                    impact_level=imp_lvl,
                     record_kind=record_kind,
                     taxonomy=event_store.taxonomy,
                 )
