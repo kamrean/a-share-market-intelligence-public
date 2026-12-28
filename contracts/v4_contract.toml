@@ -1,0 +1,349 @@
+# Market Intelligence V4 Stage 0 Static Contract
+# Frozen in V4-S0 per BLUEPRINT_V4.md (Codex Lead Final — Frozen at Stage 0)
+
+[meta]
+schema_version = 1
+contract_version = "v4.0"
+blueprint_path = "BLUEPRINT_V4.md"
+v2_contract_path = "contracts/v2_global_contract.toml"
+v2_taxonomy_path = "contracts/v2_sector_taxonomy.toml"
+v3_contract_path = "contracts/v3_extension.toml"
+baseline_commit = "9036f76"
+baseline_commit_full = "9036f76e7a2a8fc82a1843429356beb956e723fb"
+v3_freeze_status = "FROZEN_AT_V3_1"
+v3_live_5day_window_status = "SKIPPED_BY_USER"
+
+[meta.capabilities]
+personal_local_research_only = true
+public_or_paid_advisory_allowed = false
+two_layer_architecture_enforced = true
+personal_directional_extension_default_enabled = false
+personal_graded_signals_allowed = true
+constituent_watchlist_observe_only_allowed = true
+constituent_individual_signals_allowed = false
+broker_allowed = false
+order_execution_allowed = false
+portfolio_control_allowed = false
+vps_deployment_allowed = false
+telegram_delivery_allowed = false
+kospi_sp500_allowed = false
+sec_edgar_allowed = false
+pdf_fulltext_scraping_allowed = false
+captcha_or_login_bypass_allowed = false
+heavy_state_machine_allowed = false
+multi_round_llm_debate_allowed = false
+vector_or_graph_db_at_start_allowed = false
+computer_use_in_daily_autopilot_allowed = false
+intraday_or_premarket_in_v4_allowed = false
+
+[architecture_layers]
+core_layer_id = "intelligence_core"
+extension_layer_id = "personal_directional_extension"
+core_zero_dependency_on_extension = true
+extension_readonly_consumption_only = true
+extension_default_enabled = false
+forbid_extension_reverse_pollution = true
+forbid_holdings_hiding_counterevidence = true
+benchmark_evaluates_core_only = true
+directional_levels = ["L1", "L2", "L3", "L4", "L5"]
+default_failsafe_level = "L3"
+downgrade_strictly_toward_l3 = true
+require_dual_evidence_for_directional = true
+
+[snapshot_delta_claim]
+utc_storage_and_comparison = true
+display_timezone = "Asia/Shanghai"
+require_published_and_received_le_as_of_utc = true
+batch_origin_kinds = ["live_capture", "historical_backfill", "revision"]
+record_kinds = ["formal", "shadow", "replay", "drill"]
+delta_types = [
+  "added",
+  "strengthened",
+  "weakened",
+  "reversed",
+  "realized",
+  "delayed",
+  "cancelled",
+  "revised",
+]
+claim_fields = [
+  "kind",
+  "subject_id",
+  "time_window",
+  "statement",
+  "evidence_refs",
+  "grade",
+  "invalidation",
+]
+claim_kinds = ["fact", "attribution", "scenario", "review"]
+claim_time_windows = ["pre_close", "post_close", "future"]
+forbid_l1_l5_in_claim_grade = true
+forbid_post_close_explaining_intraday = true
+
+[reading_and_guard]
+absolute_zero_source_replaced_by_layered_verification = true
+require_single_snapshot_three_layer_render = true
+forbid_separate_llm_generations_per_layer = true
+layers = ["quick_summary", "standard_brief", "verification_appendix"]
+quick_summary_max_seconds = 60
+quick_summary_min_chars = 200
+quick_summary_max_chars = 300
+quick_summary_forbid_urls_and_ids = true
+standard_brief_max_minutes = 5
+standard_brief_min_chars = 1200
+standard_brief_max_chars = 2000
+forbid_raw_index_and_ranking_tables = true
+modules = [
+  "core_conclusion_market_state",
+  "themes_rotation_anomalies",
+  "catalysts_chain_company_verify",
+  "macro_changes_risk_radar",
+  "tomorrow_scenarios_7d_radar",
+  "historical_judgment_verification",
+  "my_watchlist_changes",
+]
+always_present_module = "core_conclusion_market_state"
+hide_unchanged_modules = true
+guard_defenses = [
+  "no_fabricated_citation",
+  "no_citation_mismatch",
+  "no_time_travel",
+  "no_4d_permission_confusion",
+  "no_sensitive_leak_or_entity_misblock",
+]
+permission_purposes = [
+  "local_storage",
+  "personal_display",
+  "model_outbound",
+  "external_redistribution",
+]
+default_unknown_license = "deny"
+allow_empty_license_set = false
+controlled_entity_slot_enabled = true
+stock_code_only_in_controlled_slot = true
+expectation_benchmark_types = [
+  "verified_consensus",
+  "official_or_company_guidance",
+  "historical_baseline",
+  "frozen_research_hypothesis",
+]
+forbid_pre_event_price_runup_as_consensus = true
+company_evidence_grades = ["A", "B", "C", "D", "UNKNOWN"]
+forbid_missing_data_coerced_to_d = true
+industry_card_fields = [
+  "event_fact",
+  "new_information",
+  "impact_mechanism",
+  "related_industries",
+  "related_companies",
+  "counterargument",
+  "verification_and_invalidation",
+]
+
+[market_state_and_anomalies]
+universe_size = 31
+default_benchmark = "000001.SH"
+rotation_windows = [1, 5, 20]
+turnover_share_is_activity_proxy_only = true
+theme_states = [
+  "relative_weak",
+  "relative_improving",
+  "sustained_strong",
+  "strength_weakening",
+]
+hysteresis_cold_start_group = "non_strong"
+hysteresis_midband_holds_prior_group = true
+strong_enter_r5_pct = 1.0
+strong_exit_r5_pct = 0.0
+strong_weakening_delta_r5_pct = -0.5
+state_confirm_consecutive_sessions = 2
+missing_data_breaks_confirm_streak = true
+unconfirmed_before_first_confirm = true
+immediate_downgrade_r1_pct = -2.0
+immediate_downgrade_z = -2.0
+immediate_downgrade_requires_two_session_reconfirm = true
+wave0_anomalies = [
+  "turnover_surge_stalled_return",
+  "price_strength_shrinking_turnover",
+  "benchmark_up_breadth_contraction",
+]
+anomaly_turnover_baseline_sessions = 5
+anomaly_turnover_surge_ratio = 0.20
+anomaly_turnover_surge_max_r5_pct = 0.0
+anomaly_shrinking_turnover_sessions = 3
+anomaly_shrinking_turnover_min_r5_pct = 1.0
+anomaly_breadth_drop_min_sectors = 6
+anomaly_breadth_requires_full_universe = true
+anomaly_stop_on_invalid_denominator = true
+
+[events_6d]
+dimensions = ["C", "T", "A", "N", "P", "B"]
+credibility_min_for_radar = 2
+forbid_low_credibility_auto_upgrade = true
+forbid_zero_a_share_relevance_in_radar = true
+forbid_surprise_score_without_benchmark = true
+score_scale_min = 0
+score_scale_max = 3
+time_buckets_ordered = ["T_PLUS_1", "WITHIN_3D", "WITHIN_7D"]
+long_term_calendar_cutoff_days = 7
+disable_t_plus_1_when_next_trading_day_exceeds_7d = true
+forbid_fabricating_uncertain_event_date = true
+forbid_cross_bucket_compensation = true
+weight_a_share_relevance = 3
+weight_new_information = 3
+weight_user_focus_relevance = 2
+weight_impact_breadth = 1
+max_bucket_score = 27
+tie_breaker_order = ["event_time_asc", "stable_event_id_asc"]
+max_radar_items = 5
+dedup_tuple_fields = ["subject", "action", "object", "report_period"]
+require_non_empty_report_period_for_cross_period_merge = true
+
+[personal_watchlist_v4]
+initial_themes = ["semiconductor", "robotics", "power_energy"]
+max_long_term_tracked_events = 10
+max_daily_displayed_changes = 5
+feedback_actions = [
+  "useful",
+  "already_known",
+  "irrelevant",
+  "questionable",
+  "missed_important",
+  "keep_tracking",
+]
+forbid_feedback_mutating_past_judgments = true
+
+[personal_watchlist_v4.theme_sector_candidates]
+semiconductor = ["SW_ELECTRONICS"]
+robotics = ["SW_MACHINERY", "SW_COMPUTER", "SW_AUTO"]
+power_energy = ["SW_UTILITIES", "SW_POWER_EQUIP", "SW_COAL", "SW_PETROCHEM"]
+
+[storage_and_orchestration]
+external_subdir = "v4"
+preserve_v1_v2_v3_readonly = true
+equity_shard_period = "half_year"
+equity_shard_target_mib = 256
+forbid_auto_delete_history_on_capacity_full = true
+primary_llm_provider = "deepseek"
+dynamic_llm_calls_allowed = [0, 1, 2]
+max_posts_per_run = 2
+failed_request_counts_toward_posts = true
+forbid_splitting_runs_to_bypass_budget = true
+shadow_default_llm_posts = 0
+forced_dual_review_r1_abs_pct = 2.0
+forced_dual_review_z_abs = 2.0
+forced_dual_review_z_lookback_sessions = 60
+forced_dual_review_z_excludes_current_day = true
+forced_dual_review_skip_z_on_zero_std_or_short_history = true
+forced_dual_review_triggers = [
+  "directional_claim_or_non_l3_rating",
+  "sector_r1_abs_ge_2pct_with_attribution",
+  "sector_z_abs_ge_2_with_attribution",
+  "major_policy_or_earnings_cross_conclusion",
+  "major_evidence_conflict_or_reversal_risk",
+  "analyst_draft_adds_high_risk_conclusion",
+]
+reviewer_independent_of_analyst_reasoning = true
+reviewer_verdicts = ["KEEP", "DOWNGRADE", "DROP"]
+reviewer_cannot_upgrade = true
+degrade_high_risk_on_review_failure_or_budget_exhausted = true
+
+[judgments_and_evaluation]
+max_daily_core_judgments = 3
+judgment_types = ["event_realization", "sector_performance", "fundamental_realization"]
+settlement_states = [
+  "realized",
+  "pending",
+  "invalidated",
+  "expired_insufficient_evidence",
+]
+forbid_indefinite_extension = true
+forbid_cherry_picking_on_evidence_conflict = true
+separate_event_logic_price_verification = true
+correction_uses_m3_supersedes_chain = true
+virtual_tracking_horizons = [1, 3, 5, 10]
+company_temp_watch_sessions = 20
+event_type_promotion_min_samples = 30
+event_type_promotion_min_companies = 10
+require_out_of_sample_validation = true
+promotion_attention_only = true
+min_bucket_samples_for_stats = 15
+below_min_samples_token = "insufficient_sample(n)"
+quality_metric_count = 8
+
+[benchmark_blind_test]
+baseline_competitor = "ChatGPT Scheduled Tasks"
+require_strongest_competitor_config = true
+require_blind_random_ab_order = true
+forbid_post_hoc_weight_or_date_edits = true
+freeze_formal_version_during_window = true
+new_capabilities_shadow_only_during_window = true
+score_scale_min = 0
+score_scale_max = 5
+na_dimension_policy = "exclude_and_renormalize_shared_weights"
+forbid_asymmetric_na_scoring = true
+tie_counts_as_win = false
+separate_subjective_and_objective_records = true
+missing_submission_utility_score = 0
+forbid_pass_with_invalid_pairs = true
+use_cumulative_numerator_denominator = true
+forbid_empty_denominator_pass = true
+forbid_zero_baseline_score_pass = true
+unqualified_or_empty_denominator_status = "indeterminate"
+stage1_screening_days = 8
+stage1_min_win_days = 5
+stage1_min_unique_delta_days = 3
+stage1_max_major_fact_errors = 0
+stage1_hard_stop_max_win_days = 3
+stage2_acceptance_days = 20
+stage2_required_qualified_pairs = 20
+stage2_min_relative_lift = 0.15
+stage2_max_summary_seconds = 60
+stage2_max_brief_minutes = 5
+stage2_max_repeat_rate = 0.10
+stage2_min_event_recall = 0.85
+stage2_min_fact_traceability = 1.0
+stage2_min_invalidation_coverage = 1.0
+stage2_max_major_fact_errors = 0
+
+[benchmark_blind_test.score_anchors]
+"0" = "missing_or_severely_misleading"
+"1" = "weak_noisy_or_unsupported"
+"2" = "partial_below_basic"
+"3" = "meets_basic_requirement"
+"4" = "useful_clear_and_mostly_verified"
+"5" = "significantly_useful_and_well_evidenced"
+
+[benchmark_blind_test.weights]
+info_delta_unique = 25
+fact_accuracy_coverage = 20
+expectation_chain = 15
+falsification_continuity = 15
+verifiable_scenarios = 15
+efficiency_relevance = 10
+
+[governance_v4]
+codex_model = "gpt-6.3-astra"
+codex_reasoning_effort = "ultra"
+codex_service_tier = "default"
+codex_sandbox = "read-only"
+codex_ephemeral = true
+forbid_fast_tier = true
+mandatory_negative_test_categories = [
+  "N01",
+  "N02",
+  "N03",
+  "N04",
+  "N05",
+  "N06",
+  "N07",
+  "N08",
+  "N09",
+  "N10",
+]
+acceptance_tracks = [
+  "V4_ENGINEERING_VERIFIED",
+  "V4_PRODUCT_VALIDATED",
+  "V4_RESEARCH_VALIDATED",
+]
+weekend_report_forbid_concatenating_dailies = true
