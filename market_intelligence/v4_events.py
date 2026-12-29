@@ -1,0 +1,898 @@
+"""V4 Layer 1 6D event model (C/T/A/N/P/B), hard 7-day buckets, 4-tuple dedup, watchlist matching & scenarios."""
+
+from __future__ import annotations
+
+from datetime import date, timedelta, timezone
+import re
+from typing import Any, Mapping, Sequence
+
+from .models import Invalid, instant
+from .v3_calendar import build_builtin_v3_calendar, next_trading_day
+from .v3_event_store import is_material_corporate_event_title, is_routine_corporate_governance_noise
+from .v3_transport import normalize_utc_key
+from .v4_contracts import EXPECTED_THEME_SECTOR_CANDIDATES
+from .v4_snapshot import item_has_tier_a_confirmation
+
+SHANGHAI_TZ = timezone(timedelta(hours=8))
+
+TIME_BUCKET_ORDER: dict[str, int] = {
+    "T_PLUS_1": 1,
+    "WITHIN_3D": 2,
+    "WITHIN_7D": 3,
+}
+
+BUCKET_LABELS_ZH: dict[str, str] = {
+    "T_PLUS_1": "下一交易日",
+    "WITHIN_3D": "未来三日",
+    "WITHIN_7D": "未来七日",
+    "LONG_TERM_CALENDAR": "七日以上长期日历",
+    "TODAY_OR_PAST": "当日或已发生",
+    "UNCERTAIN_DATE": "日期待定",
+}
+
+ALLOWED_EXPECTATION_BENCHMARK_TYPES = frozenset(
+    {
+        "verified_consensus",
+        "official_or_company_guidance",
+        "historical_baseline",
+        "frozen_research_hypothesis",
+    }
+)
+
+THEME_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "semiconductor": (
+        "半导体",
+        "芯片",
+        "晶圆",
+        "光刻",
+        "集成电路",
+        "存储",
+        "算力芯片",
+        "GPU",
+        "半导体设备",
+        "EDA",
+        "封测",
+        "NVIDIA",
+        "英伟达",
+    ),
+    "robotics": (
+        "机器人",
+        "人形机器人",
+        "具身智能",
+        "减速器",
+        "伺服",
+        "丝杠",
+        "传感器",
+        "灵巧手",
+        "工业自动化",
+    ),
+    "power_energy": (
+        "电力",
+        "电网",
+        "特高压",
+        "储能",
+        "核电",
+        "火电",
+        "水电",
+        "新能源",
+        "光伏",
+        "风电",
+        "煤炭",
+        "原油",
+        "石油",
+        "天然气",
+        "能源局",
+        "绿电",
+    ),
+}
+
+_DOMESTIC_OFFICIAL_SOURCES = frozenset(
+    {"cninfo_disclosure", "pbc_official", "ndrc_official", "miit_official", "mof_official", "nea_official", "gov_cn"}
+)
+_CROSS_BORDER_OFFICIAL_SOURCES = frozenset({"fed_press", "bls_macro", "hkex_news", "nvidia_ir"})
+_MACRO_BROAD_KEYWORDS = (
+    "降准",
+    "降息",
+    "LPR",
+    "社融",
+    "CPI",
+    "PPI",
+    "GDP",
+    "PMI",
+    "美联储",
+    "FOMC",
+    "非农",
+    "利率决议",
+    "财政",
+    "国常会",
+    "政治局",
+    "关税",
+    "汇率",
+    "央行",
+    "证监会",
+)
+_CROSS_BORDER_TRANSMISSION_KEYWORDS = (
+    "美联储",
+    "FOMC",
+    "federal funds",
+    "interest rate",
+    "CPI",
+    "nonfarm",
+    "payroll",
+    "inflation",
+    "tariff",
+    "export control",
+    "semiconductor",
+    "NVIDIA",
+    "英伟达",
+    "artificial intelligence",
+    "AI",
+    "chip",
+    "crude",
+    "oil",
+    "能源",
+    "半导体",
+    "关税",
+    "港交所",
+)
+_LOW_TRANSMISSION_OVERSEAS_NOISE = (
+    "community reinvestment",
+    "supervisory",
+    "enforcement action",
+    "bank holding company",
+    "CRA",
+    "stress test scenario",
+    "federal reserve board approves application",
+    "mutual holding company",
+    "state member bank",
+)
+
+_V4_EXTRA_MATERIAL_RE = re.compile(
+    r"(?:签署.{0,24}(?:重大|采购|订单|框架|战略).{0,8}合同|重大.{0,12}(?:采购|订单|中标|项目|投资|扩产|投产|并购|重组)|中标通知书|业绩预告|业绩快报|年度报告|半年度报告|季度报告|核心技术突破|量产|流片)"
+)
+_TRUE_RUMOR_RE = re.compile(
+    r"(?:传闻|网传|小道消息|小作文|未经证实|市场消息称|据知情人士|未核实|rumor|unconfirmed|allegedly)",
+    re.IGNORECASE,
+)
+
+
+def _keyword_matches(text: str, keyword: str) -> bool:
+    """Match ASCII/English keywords with strict word boundaries (preventing e.g. 'Chair' matching 'AI')."""
+    if keyword.isascii():
+        return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(keyword)}(?![A-Za-z0-9])", text, re.IGNORECASE))
+    return keyword in text
+
+
+def _any_keyword_matches(text: str, keywords: Sequence[str]) -> bool:
+    return any(_keyword_matches(text, kw) for kw in keywords)
+
+
+def _is_v4_material_corporate_event(title: str, summary: str = "") -> bool:
+    if is_material_corporate_event_title(title):
+        return True
+    return bool(_V4_EXTRA_MATERIAL_RE.search(f"{title} {summary}"))
+
+
+def _parse_iso_date_or_none(val: Any) -> date | None:
+    if type(val) is not str or len(val) != 10:
+        return None
+    try:
+        return date.fromisoformat(val)
+    except ValueError:
+        return None
+
+
+def _shanghai_date_from_utc(ts: str | None) -> str | None:
+    if not ts:
+        return None
+    try:
+        return instant(ts).astimezone(SHANGHAI_TZ).date().isoformat()
+    except Exception:
+        return None
+
+
+def _event_version_rank(ev: Mapping[str, Any]) -> tuple[str, int, str]:
+    ev_rows = ev.get("evidence") or []
+    rec_times = [str(r.get("received_at_utc") or "") for r in ev_rows if r.get("received_at_utc")]
+    latest_rec = str(ev.get("latest_received_at_utc") or (max(rec_times) if rec_times else ""))
+    return (latest_rec, int(ev.get("revision", 1)), str(ev.get("event_id") or ""))
+
+
+def deduplicate_v4_events(events: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """Order-independent 4-tuple dedup requiring non-empty report_period for cross-period merge.
+
+    Selects the authoritative lifecycle state by (latest_received_at_utc, revision, event_id),
+    preserving all evidence provenance and flagging conflicts across merged records.
+    """
+    grouped: dict[str, list[dict[str, Any]]] = {}
+
+    for ev in events:
+        subj = (ev.get("subject") or "").strip() if isinstance(ev.get("subject"), str) else ""
+        act = (ev.get("action") or "").strip() if isinstance(ev.get("action"), str) else ""
+        obj = (ev.get("object_name") or "").strip() if isinstance(ev.get("object_name"), str) else ""
+        rep = (ev.get("report_period") or "").strip() if isinstance(ev.get("report_period"), str) else ""
+
+        if subj and act and obj and rep:
+            key = f"4t:{subj.lower()}|{act.lower()}|{obj.lower()}|{rep.lower()}"
+        else:
+            key = f"id:{ev['event_id']}"
+        grouped.setdefault(key, []).append(dict(ev))
+
+    out: list[dict[str, Any]] = []
+    merged_count = 0
+    for key in sorted(grouped.keys()):
+        bucket = grouped[key]
+        if len(bucket) == 1:
+            out.append(bucket[0])
+            continue
+        merged_count += len(bucket) - 1
+        # Deterministic selection of latest lifecycle state regardless of input ordering (P1-10)
+        winner = dict(max(bucket, key=_event_version_rank))
+        by_id: dict[str, dict[str, Any]] = {}
+        all_directions: set[str] = set()
+        any_conflict = False
+        tier_a_confirm_dates: set[str] = set()
+        merged_ids: list[str] = []
+        for item in bucket:
+            merged_ids.append(str(item["event_id"]))
+            # R3-P1-05: Preserve upstream cross-store merged_event_ids across secondary 4-tuple dedup!
+            for mid in (item.get("merged_event_ids") or []):
+                if mid:
+                    merged_ids.append(str(mid))
+            if item.get("effective_conflict"):
+                any_conflict = True
+            if item_has_tier_a_confirmation(item) and isinstance(item.get("actual_event_date"), str):
+                tier_a_confirm_dates.add(str(item["actual_event_date"]))
+            d_val = str(item.get("direction") or "unknown")
+            if d_val not in ("", "unknown"):
+                all_directions.add(d_val)
+            for r in (item.get("evidence") or []):
+                by_id.setdefault(str(r["evidence_id"]), dict(r))
+
+        combined = sorted(by_id.values(), key=lambda x: (str(x.get("received_at_utc", "")), str(x["evidence_id"])))
+        winner["evidence"] = combined
+        winner["evidence_count_as_of"] = len(combined)
+        winner["source_ids"] = sorted({str(r["source_id"]) for r in combined if r.get("source_id")})
+        winner["source_licenses"] = sorted({str(r["source_license"]) for r in combined if r.get("source_license")})
+        winner["merged_event_ids"] = sorted(set(merged_ids))
+        winner["effective_conflict"] = bool(any_conflict or len(all_directions) > 1)
+        # R4-P1-01: Winner's actual_event_date MUST be backed by a Tier A confirmed record for that same date!
+        winner_actual = winner.get("actual_event_date")
+        winner["has_tier_a_confirmation"] = bool(
+            str(winner.get("effective_status") or "") == "confirmed"
+            and isinstance(winner_actual, str)
+            and winner_actual in tier_a_confirm_dates
+        )
+        if any(r.get("source_tier") == "tier_a_official" for r in combined):
+            winner["source_tier"] = "tier_a_official"
+        pub_times = [str(r["published_at_utc"]) for r in combined if r.get("published_at_utc")]
+        rec_times = [str(r["received_at_utc"]) for r in combined if r.get("received_at_utc")]
+        if pub_times:
+            winner["latest_published_at_utc"] = max(pub_times)
+        if rec_times:
+            winner["latest_received_at_utc"] = max(rec_times)
+        out.append(winner)
+
+    return out, merged_count
+
+
+def _single_day_bucket(
+    *,
+    td: date,
+    ev_d: date,
+    next_td: date | None,
+    t_plus_1_enabled: bool,
+) -> tuple[str, bool]:
+    days_ahead = (ev_d - td).days
+    if days_ahead <= 0:
+        return "TODAY_OR_PAST", False
+    if days_ahead > 7:
+        return "LONG_TERM_CALENDAR", False
+    if t_plus_1_enabled and next_td is not None and ev_d <= next_td:
+        return "T_PLUS_1", True
+    if days_ahead <= 3:
+        return "WITHIN_3D", True
+    return "WITHIN_7D", True
+
+
+def classify_event_time_bucket(
+    *,
+    trade_date: str,
+    event_date: str | None,
+    event_date_end: str | None = None,
+    date_precision: str,
+    effective_status: str,
+    actual_event_date: str | None,
+    calendar: Any | None = None,
+) -> dict[str, Any]:
+    """Classify an event into mutually exclusive V4 7-day radar buckets with long-holiday T+1 disablement."""
+    td = _parse_iso_date_or_none(trade_date)
+    if td is None:
+        raise Invalid(f"v4_invalid_trade_date:{trade_date}")
+
+    # Realized on or before trade_date belongs to today/past, never future radar
+    actual_d = _parse_iso_date_or_none(actual_event_date)
+    if effective_status == "confirmed" and actual_d is not None and actual_d <= td:
+        return {
+            "time_bucket": "TODAY_OR_PAST",
+            "time_bucket_zh": BUCKET_LABELS_ZH["TODAY_OR_PAST"],
+            "days_ahead": (actual_d - td).days,
+            "t_plus_1_enabled": True,
+            "radar_time_eligible": False,
+        }
+
+    ev_d = _parse_iso_date_or_none(event_date)
+    if ev_d is None or date_precision in ("unresolved", "relative", "month", "quarter"):
+        return {
+            "time_bucket": "UNCERTAIN_DATE",
+            "time_bucket_zh": BUCKET_LABELS_ZH["UNCERTAIN_DATE"],
+            "days_ahead": None,
+            "t_plus_1_enabled": True,
+            "radar_time_eligible": False,
+        }
+
+    cal = calendar if calendar is not None else build_builtin_v3_calendar()
+    next_td_str = next_trading_day(cal, trade_date)
+    next_td = _parse_iso_date_or_none(next_td_str) if next_td_str else None
+    t_plus_1_enabled = bool(next_td is not None and (next_td - td).days <= 7)
+
+    # P1-11: date_range REQUIRES a valid, non-missing end date >= start date and same bucket!
+    if date_precision == "date_range":
+        end_d = _parse_iso_date_or_none(event_date_end)
+        if end_d is None or end_d < ev_d:
+            return {
+                "time_bucket": "UNCERTAIN_DATE",
+                "time_bucket_zh": BUCKET_LABELS_ZH["UNCERTAIN_DATE"],
+                "days_ahead": None,
+                "t_plus_1_enabled": t_plus_1_enabled,
+                "radar_time_eligible": False,
+            }
+        start_bucket, start_eligible = _single_day_bucket(
+            td=td, ev_d=ev_d, next_td=next_td, t_plus_1_enabled=t_plus_1_enabled
+        )
+        end_bucket, _ = _single_day_bucket(
+            td=td, ev_d=end_d, next_td=next_td, t_plus_1_enabled=t_plus_1_enabled
+        )
+        if end_bucket != start_bucket:
+            return {
+                "time_bucket": "UNCERTAIN_DATE",
+                "time_bucket_zh": BUCKET_LABELS_ZH["UNCERTAIN_DATE"],
+                "days_ahead": None,
+                "t_plus_1_enabled": t_plus_1_enabled,
+                "radar_time_eligible": False,
+            }
+        return {
+            "time_bucket": start_bucket,
+            "time_bucket_zh": BUCKET_LABELS_ZH[start_bucket],
+            "days_ahead": (ev_d - td).days,
+            "t_plus_1_enabled": t_plus_1_enabled,
+            "radar_time_eligible": start_eligible,
+        }
+
+    start_bucket, start_eligible = _single_day_bucket(
+        td=td, ev_d=ev_d, next_td=next_td, t_plus_1_enabled=t_plus_1_enabled
+    )
+    return {
+        "time_bucket": start_bucket,
+        "time_bucket_zh": BUCKET_LABELS_ZH[start_bucket],
+        "days_ahead": (ev_d - td).days,
+        "t_plus_1_enabled": t_plus_1_enabled,
+        "radar_time_eligible": start_eligible,
+    }
+
+
+def _match_user_themes(title: str, summary: str, sectors: Sequence[str]) -> list[str]:
+    text = f"{title} {summary}"
+    sec_set = set(sectors)
+    matched: list[str] = []
+    for theme_id, cand_secs in EXPECTED_THEME_SECTOR_CANDIDATES.items():
+        kw_hit = _any_keyword_matches(text, THEME_KEYWORDS.get(theme_id, ()))
+        sec_hit = bool(sec_set & set(cand_secs))
+        if kw_hit or (
+            sec_hit
+            and len(sec_set) <= 2
+            and any(k in text for k in ("芯片", "算力", "机器人", "电网", "储能", "发电", "能源", "半导体", "自动化"))
+        ):
+            matched.append(theme_id)
+    return matched
+
+
+def _match_tracked_events(
+    title: str, summary: str, tracked_events: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    text = f"{title} {summary}"
+    hits: list[str] = []
+    for te in tracked_events:
+        if str(te.get("status") or "active") == "archived":
+            continue
+        t_title = str(te.get("title") or "").strip()
+        key_vars = str(te.get("key_variables") or "").strip()
+        tokens = [tok.strip() for tok in (t_title.replace("，", ",").replace("、", ",").split(",")) if len(tok.strip()) >= 2]
+        if key_vars:
+            tokens.extend(tok.strip() for tok in key_vars.replace("，", ",").replace("、", ",").split(",") if len(tok.strip()) >= 2)
+        if any(_keyword_matches(text, tok) for tok in tokens):
+            hits.append(str(te["tracked_id"]))
+    return hits
+
+
+def _validate_expectation_benchmark(
+    bm_entry: Mapping[str, Any] | None,
+    *,
+    ev: Mapping[str, Any],
+    as_of_utc: str | None,
+) -> tuple[bool, bool]:
+    """Validate an expectation benchmark entry (P1-13): verified=True, frozen_at_utc<=as_of_utc, traceable ref, subject/period match."""
+    if bm_entry is None or not isinstance(bm_entry, Mapping):
+        return False, False
+    if str(bm_entry.get("benchmark_type") or "") not in ALLOWED_EXPECTATION_BENCHMARK_TYPES:
+        return False, False
+    if bm_entry.get("verified") is not True:
+        return False, False
+    source_ref = bm_entry.get("source_ref") or bm_entry.get("evidence_ref")
+    if type(source_ref) is not str or not source_ref.strip():
+        return False, False
+    frozen_raw = bm_entry.get("frozen_at_utc")
+    if type(frozen_raw) is not str or not frozen_raw.strip():
+        return False, False
+    try:
+        frozen_utc = normalize_utc_key(frozen_raw)
+    except Invalid:
+        return False, False
+    if as_of_utc is not None and frozen_utc > normalize_utc_key(as_of_utc):
+        return False, False
+    # P1-13: If event carries explicit subject / report_period, benchmark MUST supply matching subject / report_period!
+    ev_subj = (ev.get("subject") or "").strip() if isinstance(ev.get("subject"), str) else ""
+    bm_subj = (bm_entry.get("subject") or "").strip() if isinstance(bm_entry.get("subject"), str) else ""
+    if ev_subj:
+        if not bm_subj or bm_subj.lower() != ev_subj.lower():
+            return False, False
+    elif bm_subj:
+        return False, False
+
+    ev_rep = (ev.get("report_period") or "").strip() if isinstance(ev.get("report_period"), str) else ""
+    bm_rep = (bm_entry.get("report_period") or "").strip() if isinstance(bm_entry.get("report_period"), str) else ""
+    if ev_rep:
+        if not bm_rep or bm_rep.lower() != ev_rep.lower():
+            return False, False
+    elif bm_rep:
+        return False, False
+    return True, bool(bm_entry.get("material_deviation") is True)
+
+
+def score_event_6d(
+    ev: Mapping[str, Any],
+    *,
+    trade_date: str,
+    as_of_utc: str | None = None,
+    tracked_events: Sequence[Mapping[str, Any]] = (),
+    prior_events_by_id: Mapping[str, Mapping[str, Any]] | None = None,
+    prior_event_ids: frozenset[str] = frozenset(),
+    expectation_benchmarks: Mapping[str, Mapping[str, Any]] | None = None,
+    calendar: Any | None = None,
+) -> dict[str, Any]:
+    """Compute canonical V4 6D (C/T/A/N/P/B) scores and radar admission for a single event."""
+    title = str(ev.get("title") or "")
+    summary = str(ev.get("summary") or "")
+    text = f"{title} {summary}"
+    sectors = [str(s) for s in (ev.get("impact_sectors") or [])]
+    ev_rows = ev.get("evidence") or []
+    source_ids = sorted({str(r.get("source_id") or "") for r in ev_rows if r.get("source_id")})
+    has_rumor = any(bool(r.get("has_rumor_cue")) for r in ev_rows)
+    has_tier_a_evidence = any(str(r.get("source_tier") or "") == "tier_a_official" for r in ev_rows)
+    source_tier = "tier_a_official" if has_tier_a_evidence else str(ev.get("source_tier") or "tier_b_fast_news")
+    if not has_tier_a_evidence and source_tier == "tier_a_official":
+        source_tier = "tier_b_fast_news"
+    status = str(ev.get("effective_status") or "upcoming")
+    effective_conflict = bool(ev.get("effective_conflict"))
+
+    # 1. C: Source credibility (0..3) — derived strictly from surviving primary evidence (R3-P1-02: Tier A schedule
+    # cannot retroactively confirm a Tier B-only `confirmed` claim!)
+    actual_ev_d = _parse_iso_date_or_none(ev.get("actual_event_date"))
+    td_obj = _parse_iso_date_or_none(trade_date)
+    has_true_rumor_text = bool(_TRUE_RUMOR_RE.search(text))
+    has_tier_a_confirmation = bool(
+        item_has_tier_a_confirmation(ev)
+        and not has_true_rumor_text
+        and actual_ev_d is not None
+        and (td_obj is None or actual_ev_d <= td_obj)
+    )
+    if not source_ids or has_true_rumor_text:
+        c_score = 0
+    elif status == "confirmed" and not has_tier_a_confirmation:
+        c_score = 1
+    elif has_tier_a_evidence and any(
+        s in (_DOMESTIC_OFFICIAL_SOURCES | _CROSS_BORDER_OFFICIAL_SOURCES) for s in source_ids
+    ):
+        c_score = 3
+    elif has_tier_a_evidence:
+        c_score = 2
+    elif has_rumor:
+        c_score = 0
+    else:
+        c_score = 1
+
+    # 2. T: Mutually exclusive hard time bucket
+    t_info = classify_event_time_bucket(
+        trade_date=trade_date,
+        event_date=ev.get("effective_event_date"),
+        event_date_end=ev.get("event_date_end"),
+        date_precision=str(ev.get("effective_date_precision") or "unresolved"),
+        effective_status=status,
+        actual_event_date=ev.get("actual_event_date"),
+        calendar=calendar,
+    )
+
+    # Detect routine CNINFO corporate governance noise (still retained in all_candidates denominator!)
+    is_pure_cninfo = bool(source_ids) and all(s == "cninfo_disclosure" for s in source_ids)
+    is_material_corp = _is_v4_material_corporate_event(title, summary)
+    is_routine_noise = bool(
+        is_pure_cninfo and (is_routine_corporate_governance_noise(title) or not is_material_corp)
+    )
+
+    # 3. A: A-share relevance (0..3) with strict ASCII word boundaries (P1-12)
+    is_overseas_only = bool(source_ids) and all(s in _CROSS_BORDER_OFFICIAL_SOURCES for s in source_ids)
+    has_overseas_noise = _any_keyword_matches(text, _LOW_TRANSMISSION_OVERSEAS_NOISE)
+    has_cross_border_link = _any_keyword_matches(text, _CROSS_BORDER_TRANSMISSION_KEYWORDS)
+    has_domestic_source = any(
+        s in _DOMESTIC_OFFICIAL_SOURCES or s.startswith(("sina_", "eastmoney_", "wallstreetcn_")) for s in source_ids
+    )
+    has_macro_kw = _any_keyword_matches(text, _MACRO_BROAD_KEYWORDS)
+
+    if ev.get("override_a_score") is not None:
+        a_score = int(ev["override_a_score"])
+        if a_score < 0 or a_score > 3:
+            raise Invalid(f"v4_invalid_a_score:{a_score}")
+    elif is_overseas_only and has_overseas_noise and not has_cross_border_link:
+        a_score = 0
+    elif is_overseas_only and not has_cross_border_link and not sectors:
+        a_score = 0
+    elif has_domestic_source and (sectors or has_macro_kw or is_material_corp):
+        a_score = 3
+    elif is_overseas_only and has_cross_border_link:
+        a_score = 2
+    elif has_domestic_source:
+        a_score = 1
+    else:
+        a_score = 1 if sectors else 0
+
+    # 4. N: New information vs frozen expectation benchmark (0..3) — P1-13 & P1-14
+    bm_entry = (expectation_benchmarks or {}).get(str(ev["event_id"]))
+    has_valid_benchmark, benchmark_surprise = _validate_expectation_benchmark(bm_entry, ev=ev, as_of_utc=as_of_utc)
+
+    prior_map = prior_events_by_id or {}
+    eid_str = str(ev["event_id"])
+    merged_ids = sorted(set([eid_str] + [str(x) for x in (ev.get("merged_event_ids") or []) if x]))
+    prev_ev = prior_map.get(eid_str)
+    if prev_ev is None:
+        for mid in merged_ids:
+            if mid in prior_map:
+                prev_ev = prior_map[mid]
+                break
+    was_seen_before = prev_ev is not None or any(mid in prior_event_ids for mid in merged_ids)
+    cur_rev = int(ev.get("revision", 1))
+    cur_ev_date = ev.get("effective_event_date")
+
+    if prev_ev is not None:
+        # R3-P1-06: Identical-content Tier B reprint MUST NOT trigger changed_since_prior when status/dates/revision/facts are unchanged!
+        prev_scores = prev_ev.get("scores_6d")
+        c_upgraded = bool(isinstance(prev_scores, Mapping) and int(prev_scores.get("C", 0)) < 2 and c_score >= 2)
+        confirm_upgraded = bool(
+            "has_tier_a_confirmation" in prev_ev
+            and not bool(prev_ev.get("has_tier_a_confirmation"))
+            and has_tier_a_confirmation
+        )
+        title_changed = bool("title" in prev_ev and title.strip() != str(prev_ev.get("title") or "").strip())
+        summary_changed = bool("summary" in prev_ev and summary.strip() != str(prev_ev.get("summary") or "").strip())
+        sectors_changed = bool(
+            "impact_sectors" in prev_ev
+            and sorted(sectors) != sorted(str(s) for s in (prev_ev.get("impact_sectors") or []))
+        )
+        changed_since_prior = bool(
+            status != str(prev_ev.get("effective_status") or "")
+            or cur_ev_date != prev_ev.get("effective_event_date")
+            or ("event_date_end" in prev_ev and ev.get("event_date_end") != prev_ev.get("event_date_end"))
+            or ("actual_event_date" in prev_ev and ev.get("actual_event_date") != prev_ev.get("actual_event_date"))
+            or cur_rev > int(prev_ev.get("revision", 1))
+            or ("effective_conflict" in prev_ev and effective_conflict != bool(prev_ev.get("effective_conflict")))
+            or c_upgraded
+            or confirm_upgraded
+            or title_changed
+            or summary_changed
+            or sectors_changed
+        )
+    elif was_seen_before:
+        changed_since_prior = False
+    else:
+        changed_since_prior = True
+
+    if not changed_since_prior:
+        # P1-14: Unchanged event NEVER gets repeated new-information credit across days!
+        n_score = 0
+    elif benchmark_surprise:
+        n_score = 3
+    elif (not was_seen_before and status in ("confirmed", "rescheduled", "cancelled")) or (
+        prev_ev is not None and (status != str(prev_ev.get("effective_status") or "") or cur_ev_date != prev_ev.get("effective_event_date") or cur_rev > int(prev_ev.get("revision", 1)))
+    ):
+        n_score = 2
+    else:
+        n_score = 1
+
+    # 5. P: User focus relevance (0..3)
+    matched_tracked = _match_tracked_events(title, summary, tracked_events)
+    matched_themes = _match_user_themes(title, summary, sectors)
+    cand_sector_union = {sc for secs in EXPECTED_THEME_SECTOR_CANDIDATES.values() for sc in secs}
+    indirect_theme_sector = bool(set(sectors) & cand_sector_union)
+
+    if matched_tracked:
+        p_score = 3
+    elif matched_themes:
+        p_score = 2
+    elif indirect_theme_sector:
+        p_score = 1
+    else:
+        p_score = 0
+
+    # 6. B: Impact breadth (0..3)
+    if has_macro_kw or (is_overseas_only and _any_keyword_matches(text, ("FOMC", "federal funds", "CPI", "nonfarm", "美联储"))):
+        b_score = 3
+    elif len(sectors) >= 2:
+        b_score = 2
+    elif len(sectors) == 1:
+        b_score = 1
+    else:
+        b_score = 0
+
+    bucket_score = 3 * a_score + 3 * n_score + 2 * p_score + b_score
+
+    # Strict admission rules (no cross-bucket compensation, C >= 2, A >= 1)
+    decision = "radar_candidate"
+    filter_reason: str | None = None
+    if status == "cancelled":
+        decision = "cancelled"
+        filter_reason = "event_cancelled"
+    elif status == "confirmed" and actual_ev_d is None:
+        decision = "unverified_queue"
+        filter_reason = "confirmed_missing_actual_event_date"
+    elif status == "confirmed" and td_obj is not None and actual_ev_d > td_obj:
+        decision = "unverified_queue"
+        filter_reason = "confirmed_future_actual_date_inconsistent"
+    elif status == "confirmed" and not has_tier_a_confirmation:
+        decision = "unverified_queue"
+        filter_reason = "confirmed_without_tier_a_evidence"
+    elif c_score < 2:
+        decision = "unverified_queue"
+        filter_reason = "credibility_below_2"
+    elif a_score == 0:
+        decision = "source_index_only"
+        filter_reason = "no_verifiable_a_share_transmission"
+    elif is_routine_noise and not matched_tracked:
+        decision = "filtered_noise"
+        filter_reason = "routine_corporate_governance_noise"
+    elif t_info["time_bucket"] == "LONG_TERM_CALENDAR":
+        decision = "long_term_calendar"
+        filter_reason = "beyond_7d_long_term_calendar"
+    elif t_info["time_bucket"] == "TODAY_OR_PAST":
+        decision = "today_or_past_event"
+        filter_reason = "already_occurred_or_today"
+    elif t_info["time_bucket"] == "UNCERTAIN_DATE":
+        decision = "uncertain_date_pending"
+        filter_reason = "uncertain_or_unbounded_event_date"
+
+    # Determine whether this event actually occurred or substantively changed on trade_date (R3-P1-06)
+    latest_pub_utc = str(ev.get("latest_published_at_utc") or "")
+    if not latest_pub_utc and ev_rows:
+        pubs = [str(r.get("published_at_utc") or "") for r in ev_rows if r.get("published_at_utc")]
+        latest_pub_utc = max(pubs) if pubs else ""
+    latest_pub_sh_day = _shanghai_date_from_utc(latest_pub_utc)
+    if status == "confirmed":
+        # Confirmed events NEVER fall back to planned effective_event_date when actual_event_date is missing!
+        is_today_material_event = bool(
+            has_tier_a_confirmation
+            and actual_ev_d is not None
+            and (td_obj is None or actual_ev_d <= td_obj)
+            and (
+                ev.get("actual_event_date") == trade_date
+                or (latest_pub_sh_day == trade_date and changed_since_prior)
+            )
+        )
+    else:
+        is_today_material_event = bool(
+            (ev.get("effective_event_date") == trade_date and changed_since_prior)
+            or (latest_pub_sh_day == trade_date and changed_since_prior)
+        )
+
+    event_time_sort = str(ev.get("effective_event_date") or latest_pub_utc or "9999-12-31")
+    evidence_refs = [f"ev:{r['evidence_id']}" for r in ev_rows if r.get("evidence_id")]
+
+    return {
+        "event_id": eid_str,
+        "merged_event_ids": merged_ids,
+        "canonical_key": str(ev.get("canonical_key") or eid_str),
+        "title": title,
+        "summary": summary,
+        "source_ids": source_ids,
+        "source_tier": source_tier,
+        "has_tier_a_evidence": has_tier_a_evidence,
+        "has_tier_a_confirmation": has_tier_a_confirmation,
+        "impact_sectors": sectors,
+        "effective_status": status,
+        "effective_conflict": effective_conflict,
+        "effective_event_date": ev.get("effective_event_date"),
+        "event_date_end": ev.get("event_date_end"),
+        "actual_event_date": ev.get("actual_event_date"),
+        "confirmed_anchor_utc": ev.get("confirmed_anchor_utc"),
+        "effective_date_precision": str(ev.get("effective_date_precision") or "unresolved"),
+        "revision": cur_rev,
+        "changed_since_prior": changed_since_prior,
+        "is_today_material_event": is_today_material_event,
+        "scores_6d": {
+            "C": c_score,
+            "T": t_info["time_bucket"],
+            "A": a_score,
+            "N": n_score,
+            "P": p_score,
+            "B": b_score,
+        },
+        "has_verified_expectation_benchmark": has_valid_benchmark,
+        "bucket_score": bucket_score,
+        "time_bucket": t_info["time_bucket"],
+        "time_bucket_zh": t_info["time_bucket_zh"],
+        "days_ahead": t_info["days_ahead"],
+        "t_plus_1_enabled": t_info["t_plus_1_enabled"],
+        "matched_themes": matched_themes,
+        "matched_tracked_ids": matched_tracked,
+        "is_routine_governance_noise": is_routine_noise,
+        "decision": decision,
+        "filter_reason": filter_reason,
+        "event_time_sort": event_time_sort,
+        "evidence_refs": evidence_refs,
+    }
+
+
+def evaluate_events_6d_and_radar(
+    *,
+    events: Sequence[Mapping[str, Any]],
+    trade_date: str,
+    as_of_utc: str | None = None,
+    tracked_events: Sequence[Mapping[str, Any]] = (),
+    prior_events_by_id: Mapping[str, Mapping[str, Any]] | None = None,
+    prior_event_ids: frozenset[str] = frozenset(),
+    expectation_benchmarks: Mapping[str, Mapping[str, Any]] | None = None,
+    calendar: Any | None = None,
+    max_radar_items: int = 5,
+) -> dict[str, Any]:
+    """Run order-independent 4-tuple dedup, 6D scoring, hard time-bucket radar selection & full-denominator retention."""
+    deduped, merged_count = deduplicate_v4_events(events)
+    evaluated = [
+        score_event_6d(
+            ev,
+            trade_date=trade_date,
+            as_of_utc=as_of_utc,
+            tracked_events=tracked_events,
+            prior_events_by_id=prior_events_by_id,
+            prior_event_ids=prior_event_ids,
+            expectation_benchmarks=expectation_benchmarks,
+            calendar=calendar,
+        )
+        for ev in deduped
+    ]
+
+    radar_pool = [e for e in evaluated if e["decision"] == "radar_candidate" and e["time_bucket"] in TIME_BUCKET_ORDER]
+    radar_pool.sort(
+        key=lambda e: (
+            TIME_BUCKET_ORDER[e["time_bucket"]],
+            -int(e["bucket_score"]),
+            str(e["event_time_sort"]),
+            str(e["event_id"]),
+        )
+    )
+    selected_radar = radar_pool[:max_radar_items]
+    selected_ids = {e["event_id"] for e in selected_radar}
+    for e in evaluated:
+        if e["decision"] == "radar_candidate":
+            if e["event_id"] in selected_ids:
+                e["decision"] = "selected_radar"
+                e["filter_reason"] = None
+            else:
+                e["decision"] = "radar_truncated_top_n"
+                e["filter_reason"] = "exceeded_max_radar_items"
+
+    # P1-11: Today's catalysts strictly require actual occurrence on trade_date OR substantive change on trade_date!
+    today_catalysts = sorted(
+        [
+            e
+            for e in evaluated
+            if e["decision"] == "today_or_past_event"
+            and e["is_today_material_event"] is True
+            and e["scores_6d"]["C"] >= 2
+            and e["scores_6d"]["A"] >= 1
+        ],
+        key=lambda e: (-int(e["bucket_score"]), str(e["event_id"])),
+    )[:3]
+
+    long_term = [e for e in evaluated if e["decision"] == "long_term_calendar"]
+    unverified = [e for e in evaluated if e["decision"] == "unverified_queue"]
+    filtered_noise = [e for e in evaluated if e["decision"] == "filtered_noise"]
+    no_a_share = [e for e in evaluated if e["decision"] == "source_index_only"]
+
+    coverage_gaps: list[str] = []
+    if any("cninfo_disclosure" in e["source_ids"] for e in evaluated):
+        coverage_gaps.append("cninfo_wave0_single_page_coverage_limit")
+    if not any(
+        s in {"pbc_official", "ndrc_official", "miit_official", "mof_official", "nea_official"}
+        for e in evaluated
+        for s in e["source_ids"]
+    ):
+        coverage_gaps.append("domestic_ministry_direct_feeds_deferred_to_wave1")
+
+    return {
+        "trade_date": trade_date,
+        "total_input_events": len(events),
+        "dedup_merged_count": merged_count,
+        "total_evaluated_candidates": len(evaluated),
+        "selected_radar": selected_radar,
+        "today_catalysts": today_catalysts,
+        "long_term_calendar": long_term,
+        "unverified_queue_count": len(unverified),
+        "filtered_noise_count": len(filtered_noise),
+        "no_a_share_transmission_count": len(no_a_share),
+        "all_candidates": evaluated,
+        "coverage_gaps": coverage_gaps,
+    }
+
+
+def build_minimal_scenarios(
+    *,
+    trade_date: str,
+    market_analysis: Mapping[str, Any],
+    events_analysis: Mapping[str, Any],
+    calendar: Any | None = None,
+) -> list[dict[str, Any]]:
+    """Build Wave 0 minimal verifiable 3-scenario outlook (baseline / upside / downside, zero pseudo-probabilities)."""
+    cal = calendar if calendar is not None else build_builtin_v3_calendar()
+    next_td = next_trading_day(cal, trade_date) or trade_date
+    state_3d = market_analysis.get("market_state_3d") or {}
+    structure_zh = str(state_3d.get("structure_zh") or "分化")
+    up_cnt = market_analysis.get("up_sector_count")
+    radar = events_analysis.get("selected_radar") or []
+    lead_event = radar[0]["title"] if radar else "未来七日核心待落地催化"
+    sectors_sorted = sorted(
+        [s for s in (market_analysis.get("sectors") or []) if s.get("r1_pct") is not None],
+        key=lambda x: float(x["r1_pct"]),
+        reverse=True,
+    )
+    strong_names = [s["name_zh"] for s in sectors_sorted[:2]] or ["相对强势行业"]
+    weak_names = [s["name_zh"] for s in sectors_sorted[-2:]] or ["相对弱势行业"]
+
+    return [
+        {
+            "scenario_kind": "baseline",
+            "scenario_name_zh": "基准情景",
+            "trigger_condition": f"下一交易日（{next_td}）上涨行业广度维持在当前{structure_zh}区间，且“{lead_event}”未出现超预期变化",
+            "expected_transmission": f"存量资金延续结构轮动，{'、'.join(strong_names)}维持相对抗跌，{'、'.join(weak_names)}以窄幅震荡消化为主",
+            "affected_sectors": strong_names + weak_names,
+            "priority_indicators": ["31行业上涨家数", "前5行业成交占比", "相对5日超额收益R5"],
+            "verification_deadline": next_td,
+            "invalidation_condition": "上涨行业数单日扩至24个以上（全面扩散）或骤降至7个以下（全面退潮）",
+        },
+        {
+            "scenario_kind": "upside",
+            "scenario_name_zh": "改善情景",
+            "trigger_condition": f"{next_td}全市场成交额较5日均值放大且31行业上涨家数升至≥20个（当前={up_cnt if up_cnt is not None else '未知'}）",
+            "expected_transmission": f"风险偏好回暖，{'、'.join(weak_names)}与关注主线同步修复，行业上涨广度改善",
+            "affected_sectors": weak_names,
+            "priority_indicators": ["上涨行业数>=20", "弱势行业R1转正", "全市场成交额相对5日均值比"],
+            "verification_deadline": next_td,
+            "invalidation_condition": "仅少数权重大盘板块拉升而上涨行业数仍低于12个，或放量冲高回落",
+        },
+        {
+            "scenario_kind": "downside",
+            "scenario_name_zh": "恶化情景",
+            "trigger_condition": f"{next_td}强势方向出现补跌（单日超额收益≤-2%）或上涨行业数降至≤7个",
+            "expected_transmission": f"防御方向{'、'.join(strong_names)}承压，市场进入弱势扩散并触发高风险审校与降级保护",
+            "affected_sectors": strong_names,
+            "priority_indicators": ["强势行业单日超额<= -2%", "上涨行业数<=7", "基准跌破前日低点"],
+            "verification_deadline": next_td,
+            "invalidation_condition": "防御板块守住正超额且全市场上涨广度较前日回升至少6个行业",
+        },
+    ]
