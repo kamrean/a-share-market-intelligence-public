@@ -1,4 +1,4 @@
-"""V4 Layer 1 CLI skeleton: zero-LLM historical replay, isolated V4 collection, watchlist, feedback & M3 corrections."""
+"""V4 Layer 1 end-to-end daily pipeline & CLI: collect, replay, dynamic 0/1/2 review, 3-layer brief, blind benchmark & M3."""
 
 from __future__ import annotations
 
@@ -17,10 +17,19 @@ from .v3_market_collect import collect_market_day
 from .v3_market_store import V3MarketStore
 from .v3_sources import collect_v3_sources
 from .v3_transport import assert_non_ci_network_allowed, default_v3_data_dir, normalize_utc_key, resolve_v3_env_secrets
+from .v4_blind import V4BlindBenchmarkStore
+from .v4_brief import (
+    _exclusive_publish_immutable,
+    _safe_run_dir,
+    publish_v4_correction_addendum,
+    render_and_publish_v4_brief,
+    verify_review_result_digest,
+)
 from .v4_contracts import V4Contract, load_v4_contract
 from .v4_events import build_minimal_scenarios, evaluate_events_6d_and_radar
 from .v4_ledger import V4ResearchLedger
 from .v4_market import analyze_market_window
+from .v4_review import DEFAULT_MAX_CALLS_PER_DAY, run_v4_dynamic_review
 from .v4_snapshot import (
     V4DualSourceReader,
     assert_market_snapshots_permitted,
@@ -582,9 +591,218 @@ def collect_v4_day(
         ev_store.close()
 
 
+def run_v4_daily(
+    *,
+    trade_date: str,
+    run_id: str,
+    as_of_utc: str | None = None,
+    v4_data_dir: str | Path | None = None,
+    v3_data_dir: str | Path | None = None,
+    record_kind: str = "formal",
+    input_record_kind: str = "formal",
+    collect_first: bool = False,
+    allow_network: bool = False,
+    allow_llm: bool = False,
+    allow_backfill_replay: bool = False,
+    shadow_with_llm: bool = False,
+    shadow_budget_dir: str | Path | None = None,
+    persist: bool = True,
+    publish: bool = True,
+    model: str | None = None,
+    max_calls_per_day: int = DEFAULT_MAX_CALLS_PER_DAY,
+    llm_transport: Callable[..., Any] | None = None,
+    market_transport: Callable[..., Any] | None = None,
+    source_transport: Callable[..., Any] | None = None,
+    akshare_runner: Callable[..., Any] | None = None,
+    local_table_path: str | Path | None = None,
+    major_negative_sectors: Sequence[str] = (),
+    expectation_benchmarks: Mapping[str, Mapping[str, Any]] | None = None,
+    verified_fundamental_facts: Mapping[str, Mapping[str, Any]] | None = None,
+    controlled_watchlist_slot: Sequence[Mapping[str, Any]] = (),
+    verified_security_master: Mapping[str, str] | None = None,
+    mature_hit_rates: Mapping[str, Any] | None = None,
+    permission_policy: Mapping[str, Mapping[str, bool]] | None = None,
+    personal_extension_enabled: bool = False,
+    calendar: Any | None = None,
+    clock: Callable[[], str] | None = None,
+) -> dict[str, Any]:
+    """Execute full V4 Layer 1 post-close pipeline: (optional collect) -> PIT snapshot -> 0/1/2 review -> guarded 3-layer publish.
+
+    Two-layer decoupling guarantee (N06):
+    - `personal_extension_enabled` is accepted strictly as a no-op boundary parameter for Wave 0;
+      toggling it NEVER alters Layer 1 snapshot, review verdicts, or any of the 3 reading layers!
+    """
+    _ = bool(personal_extension_enabled)  # Explicitly unused inside Layer 1 intelligence_core
+    rk = validate_record_kind(record_kind)
+    if type(allow_network) is not bool or type(allow_llm) is not bool:
+        raise Invalid("v4_run_network_and_llm_flags_must_be_bool")
+    if allow_network:
+        assert_non_ci_network_allowed()
+
+    cutoff = normalize_utc_key(as_of_utc if as_of_utc is not None else session_close_utc(trade_date))
+    collect_receipt = None
+    if collect_first:
+        collect_receipt = collect_v4_day(
+            trade_date=trade_date,
+            run_id=run_id,
+            as_of_utc=cutoff,
+            v4_data_dir=v4_data_dir,
+            v3_data_dir=v3_data_dir,
+            record_kind=rk,
+            allow_network=allow_network,
+            market_transport=market_transport,
+            source_transport=source_transport,
+            akshare_runner=akshare_runner,
+            local_table_path=local_table_path,
+        )
+
+    replay_res = replay_v4_day(
+        trade_date=trade_date,
+        as_of_utc=cutoff,
+        v4_data_dir=v4_data_dir,
+        v3_data_dir=v3_data_dir,
+        record_kind=rk,
+        input_record_kind=input_record_kind,
+        allow_backfill_replay=allow_backfill_replay,
+        persist=persist,
+        major_negative_sectors=major_negative_sectors,
+        expectation_benchmarks=expectation_benchmarks,
+        verified_fundamental_facts=verified_fundamental_facts,
+        calendar=calendar,
+        permission_policy=permission_policy,
+    )
+    snapshot = replay_res["snapshot"]
+
+    # P1-09: Crash-recovery reuse — verify cryptographic review_digest on existing review_audit.json or
+    # review_checkpoint.json (written immediately after LLM review) so retries recover with 0 extra POSTs
+    # and tampered review files ALWAYS fail closed!
+    review_res: dict[str, Any] | None = None
+    cand_run_dir: Path | None = None
+    if publish:
+        paths_chk = v4_paths(v4_data_dir, v3_data_dir=v3_data_dir)
+        cand_run_dir = _safe_run_dir(paths_chk.runs_dir, rk, run_id)
+        for ckpt_name, nested_key in (("review_audit.json", "review_result"), ("review_checkpoint.json", None)):
+            ckpt_path = cand_run_dir / ckpt_name
+            if not ckpt_path.is_file():
+                continue
+            saved_obj = json.loads(ckpt_path.read_text(encoding="utf-8"))
+            saved_rev = saved_obj.get(nested_key) if nested_key else saved_obj
+            if not isinstance(saved_rev, dict):
+                raise Invalid(f"v4_corrupt_saved_review:{ckpt_name}")
+            verify_review_result_digest(saved_rev)
+            if (
+                str(saved_rev.get("run_id") or "") != run_id
+                or str(saved_rev.get("snapshot_id") or "") != str(snapshot["snapshot_id"])
+                or str(saved_rev.get("snapshot_digest") or "") != str(snapshot["snapshot_digest"])
+            ):
+                raise Invalid(f"v4_saved_review_snapshot_mismatch:{ckpt_name}")
+            review_res = saved_rev
+            break
+
+    if review_res is None:
+        review_res = run_v4_dynamic_review(
+            snapshot,
+            run_id=run_id,
+            v4_data_dir=v4_data_dir,
+            v3_data_dir=v3_data_dir,
+            allow_llm=allow_llm,
+            allow_network=allow_network,
+            shadow_with_llm=shadow_with_llm,
+            shadow_budget_dir=shadow_budget_dir,
+            model=model,
+            max_calls_per_day=max_calls_per_day,
+            transport=llm_transport,
+            permission_policy=permission_policy,
+            mature_hit_rates=mature_hit_rates,
+            clock=clock,
+        )
+        # Immediately seal immutable review_checkpoint.json BEFORE brief render/publish so any mid-publish crash recovers with 0 extra POSTs!
+        if publish and cand_run_dir is not None:
+            cand_run_dir.mkdir(parents=True, exist_ok=True)
+            ckpt_bytes = (json.dumps(dict(review_res), ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+            _exclusive_publish_immutable(cand_run_dir / "review_checkpoint.json", ckpt_bytes)
+
+    # P1-05: Filter any M3 corrections strictly by created_at_utc <= cutoff (never leak future corrections!)
+    corr_summaries: list[dict[str, Any]] = []
+    if persist:
+        with V4ResearchLedger.open_readonly(v4_data_dir, v3_data_dir=v3_data_dir) as ro_led:
+            prior_id = snapshot.get("prior_snapshot_id")
+            if prior_id:
+                for c_item in ro_led.list_corrections(str(prior_id), record_kind=rk):
+                    c_ts = c_item.get("created_at_utc")
+                    if type(c_ts) is str and normalize_utc_key(c_ts) <= cutoff:
+                        corr_summaries.append(c_item)
+
+    brief_res = render_and_publish_v4_brief(
+        snapshot=snapshot,
+        review_result=review_res,
+        run_id=run_id,
+        v4_data_dir=v4_data_dir,
+        v3_data_dir=v3_data_dir,
+        publish=publish,
+        controlled_watchlist_slot=controlled_watchlist_slot,
+        verified_security_master=verified_security_master,
+        correction_summaries=corr_summaries,
+        permission_policy=permission_policy,
+    )
+
+    return {
+        "status": "OK",
+        "run_id": run_id,
+        "trade_date": trade_date,
+        "as_of_utc": cutoff,
+        "record_kind": rk,
+        "snapshot_id": snapshot["snapshot_id"],
+        "snapshot_digest": snapshot["snapshot_digest"],
+        "replay_tag": snapshot["replay_tag"],
+        "eligible_for_forward_stats": snapshot["eligible_for_forward_stats"],
+        "collect_receipt": collect_receipt,
+        "review_mode": review_res["review_mode"],
+        "llm_posts_used": review_res["llm_posts_used"],
+        "degraded": review_res["degraded"],
+        "degraded_reason": review_res["degraded_reason"],
+        "publish_status": brief_res["status"],
+        "run_dir": brief_res["run_dir"],
+        "rendered_modules": brief_res["rendered_modules"],
+        "quick_summary_chars": brief_res["quick_summary_chars"],
+        "standard_brief_chars": brief_res["standard_brief_chars"],
+        "guard_passed": brief_res["guard_report"]["passed"],
+        "review_result": review_res,
+        "brief_result": brief_res,
+        "snapshot": snapshot,
+    }
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Market Intelligence V4 Layer 1 CLI (Wave 0 Part 1).")
+    parser = argparse.ArgumentParser(description="Market Intelligence V4 Layer 1 CLI (Wave 0 Complete).")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    rn = sub.add_parser("run", help="Run full V4 post-close pipeline: snapshot -> dynamic 0/1/2 review -> guarded 3-layer brief.")
+    rn.add_argument("--trade-date", required=True)
+    rn.add_argument("--run-id", required=True)
+    rn.add_argument("--as-of-utc", default=None)
+    rn.add_argument("--v4-data-dir", default=None)
+    rn.add_argument("--v3-data-dir", default=None)
+    rn.add_argument("--record-kind", default="formal")
+    rn.add_argument("--input-record-kind", default="formal")
+    rn.add_argument("--collect-first", action="store_true")
+    rn.add_argument("--allow-network", action="store_true")
+    rn.add_argument("--allow-llm", action="store_true")
+    rn.add_argument("--allow-backfill-replay", action="store_true")
+    rn.add_argument("--shadow-with-llm", action="store_true")
+    rn.add_argument("--shadow-budget-dir", default=None)
+    rn.add_argument("--no-persist", action="store_true")
+    rn.add_argument("--no-publish", action="store_true")
+    rn.add_argument("--model", default=None)
+    rn.add_argument("--max-calls-per-day", type=int, default=DEFAULT_MAX_CALLS_PER_DAY)
+    rn.add_argument("--json", action="store_true", dest="as_json")
+
+    bm = sub.add_parser("benchmark", help="Paired blind benchmark kit vs ChatGPT Scheduled Tasks.")
+    bm.add_argument("action", choices=("init", "prereq", "seal", "score", "audit", "evaluate"))
+    bm.add_argument("--v4-data-dir", default=None)
+    bm.add_argument("--window-id", required=True)
+    bm.add_argument("--payload-json", default=None, help="JSON string or @path to JSON payload for action.")
+    bm.add_argument("--json", action="store_true", dest="as_json")
 
     rp = sub.add_parser("replay", help="Zero-LLM point-in-time historical replay over V4 + read-only V3 stores.")
     rp.add_argument("--trade-date", required=True)
@@ -643,15 +861,78 @@ def _build_parser() -> argparse.ArgumentParser:
     cr.add_argument("--affected-object", action="append", required=True)
     cr.add_argument("--evidence-change", action="append", required=True)
     cr.add_argument("--summary", required=True)
+    cr.add_argument("--publish-addendum", action="store_true")
     cr.add_argument("--json", action="store_true", dest="as_json")
 
     return parser
+
+
+def _load_cli_json_payload(raw: str | None) -> dict[str, Any]:
+    if not raw:
+        raise Invalid("v4_cli_payload_json_required")
+    if raw.startswith("@"):
+        data = json.loads(Path(raw[1:]).read_text(encoding="utf-8"))
+    else:
+        data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise Invalid("v4_cli_payload_must_be_json_object")
+    return data
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "run":
+            v3_dir = args.v3_data_dir if args.v3_data_dir is not None else default_v3_data_dir()
+            res = run_v4_daily(
+                trade_date=args.trade_date,
+                run_id=args.run_id,
+                as_of_utc=args.as_of_utc,
+                v4_data_dir=args.v4_data_dir,
+                v3_data_dir=v3_dir,
+                record_kind=args.record_kind,
+                input_record_kind=args.input_record_kind,
+                collect_first=bool(args.collect_first),
+                allow_network=bool(args.allow_network),
+                allow_llm=bool(args.allow_llm),
+                allow_backfill_replay=bool(args.allow_backfill_replay),
+                shadow_with_llm=bool(args.shadow_with_llm),
+                shadow_budget_dir=args.shadow_budget_dir,
+                persist=not args.no_persist,
+                publish=not args.no_publish,
+                model=args.model,
+                max_calls_per_day=int(args.max_calls_per_day),
+            )
+            compact = {k: v for k, v in res.items() if k not in ("snapshot", "review_result", "brief_result")}
+            if args.as_json:
+                print(json.dumps(compact, ensure_ascii=False, sort_keys=True))
+            else:
+                print(
+                    f"V4 盘后流水线完成｜{compact['trade_date']}｜mode={compact['review_mode']}｜"
+                    f"POST={compact['llm_posts_used']}｜status={compact['publish_status']}｜"
+                    f"modules={len(compact['rendered_modules'])}｜dir={compact['run_dir']}"
+                )
+            return 0
+
+        if args.command == "benchmark":
+            with V4BlindBenchmarkStore(args.v4_data_dir) as bstore:
+                if args.action == "evaluate":
+                    out_b: Any = {"status": "OK", "evaluation": bstore.evaluate_window(args.window_id)}
+                else:
+                    payload = _load_cli_json_payload(args.payload_json)
+                    if args.action == "init":
+                        out_b = {"status": "OK", "window": bstore.create_window(window_id=args.window_id, **payload)}
+                    elif args.action == "prereq":
+                        out_b = {"status": "OK", "prereq": bstore.register_day_prerequisites(window_id=args.window_id, **payload)}
+                    elif args.action == "seal":
+                        out_b = {"status": "OK", "blind_packet": bstore.seal_pair_and_blind(window_id=args.window_id, **payload)}
+                    elif args.action == "score":
+                        out_b = {"status": "OK", "unblinded": bstore.record_blind_scores(window_id=args.window_id, **payload)}
+                    else:
+                        out_b = {"status": "OK", "audit": bstore.record_objective_audit(window_id=args.window_id, **payload)}
+            print(json.dumps(out_b, ensure_ascii=False, sort_keys=True))
+            return 0
         if args.command == "replay":
             v3_dir = args.v3_data_dir if args.v3_data_dir is not None else default_v3_data_dir()
             res = replay_v4_day(
@@ -756,7 +1037,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                     evidence_changes=args.evidence_change,
                     corrected_summary=args.summary,
                 )
-            out = {"status": "OK", "correction": item}
+            addendum = None
+            if args.publish_addendum:
+                addendum = publish_v4_correction_addendum(
+                    correction_record=item,
+                    v4_data_dir=args.v4_data_dir,
+                )
+            out = {"status": "OK", "correction": item, "addendum": addendum}
             print(json.dumps(out, ensure_ascii=False, sort_keys=True))
             return 0
     except Invalid as exc:
