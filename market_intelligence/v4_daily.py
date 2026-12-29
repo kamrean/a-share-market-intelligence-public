@@ -28,7 +28,7 @@ from .v4_brief import (
 from .v4_contracts import V4Contract, load_v4_contract
 from .v4_events import build_minimal_scenarios, evaluate_events_6d_and_radar
 from .v4_ledger import V4ResearchLedger
-from .v4_market import analyze_market_window
+from .v4_market import _is_valid_trading_day, analyze_market_window
 from .v4_review import DEFAULT_MAX_CALLS_PER_DAY, run_v4_dynamic_review
 from .v4_snapshot import (
     V4DualSourceReader,
@@ -294,8 +294,10 @@ def replay_v4_day(
         # P0-06: Reconstruct watchlist strictly as of `cutoff`!
         tracked_events = ledger_cm.list_tracked_events_as_of(cutoff, include_archived=False)
 
-        # P1-06: Advance sector states step-by-step across EVERY intermediate session after prior_snapshot (or from start)
+        # P1-06 & P2-02: Advance sector states step-by-step AND track exact per-sector contributing snapshot indices
+        # so an unrelated ancient neutral backfill NEVER taints later clean live sessions!
         rolling_states = dict(prior_sector_states)
+        state_origin_indices: dict[str, set[int]] = {}
         market_analysis_by_date: dict[str, Mapping[str, Any]] = {}
         start_step_idx = 0
         if prior_date is not None:
@@ -303,6 +305,22 @@ def replay_v4_day(
                 (i for i, s in enumerate(snapshots_asc) if str(s["trade_date"]) > prior_date),
                 len(snapshots_asc) - 1,
             )
+
+        def _sector_step_window_indices(end_idx: int, sr: Mapping[str, Any]) -> set[int]:
+            """Exact snapshot indices read when computing a sector's metrics at `end_idx` (including 6-session delta_r5/avg_5d_share!)."""
+            idxs: set[int] = {end_idx}
+            if sr.get("r5_pct") is not None:
+                idxs.update(range(max(0, end_idx - 4), end_idx + 1))
+            if sr.get("delta_r5_pct") is not None or sr.get("turnover_share_5d_avg") is not None:
+                idxs.update(range(max(0, end_idx - 5), end_idx + 1))
+            if sr.get("r20_pct") is not None:
+                idxs.update(range(max(0, end_idx - 19), end_idx + 1))
+            if sr.get("z_score_60d") is not None:
+                prior_valid = [
+                    k for k in range(0, end_idx) if _is_valid_trading_day(cal, str(snapshots_asc[k]["trade_date"]))
+                ]
+                idxs.update(prior_valid[-60:])
+            return idxs
 
         for end_i in range(start_step_idx, len(snapshots_asc) - 1):
             step_snap_date = str(snapshots_asc[end_i]["trade_date"])
@@ -314,6 +332,9 @@ def replay_v4_day(
                         sc: {**st, "pending_candidate_state": None, "pending_candidate_key": None, "pending_streak": 0}
                         for sc, st in rolling_states.items()
                     }
+                    for sc, st in rolling_states.items():
+                        if str(st.get("confirmed_state") or "unconfirmed") == "unconfirmed":
+                            state_origin_indices.pop(sc, None)
             sub_analysis = analyze_market_window(
                 snapshots_asc=snapshots_asc[: end_i + 1],
                 prior_sector_states=rolling_states,
@@ -322,6 +343,17 @@ def replay_v4_day(
             )
             market_analysis_by_date[step_snap_date] = sub_analysis
             rolling_states = _extract_sector_states_from_analysis(sub_analysis)
+            sub_sec_map = {str(sr["sector_code"]): sr for sr in (sub_analysis.get("sectors") or [])}
+            for sc, st in rolling_states.items():
+                is_active_state = (
+                    str(st.get("confirmed_state") or "unconfirmed") != "unconfirmed"
+                    or int(st.get("pending_streak") or 0) > 0
+                )
+                if not is_active_state:
+                    state_origin_indices.pop(sc, None)
+                else:
+                    origins = state_origin_indices.setdefault(sc, set())
+                    origins.update(_sector_step_window_indices(end_i, sub_sec_map.get(sc) or {}))
 
         # Check immediate calendar gap before target trade_date
         expected_prev_td = prev_trading_day(cal, trade_date)
@@ -336,6 +368,9 @@ def replay_v4_day(
                 sc: {**st, "pending_candidate_state": None, "pending_candidate_key": None, "pending_streak": 0}
                 for sc, st in rolling_states.items()
             }
+            for sc, st in rolling_states.items():
+                if str(st.get("confirmed_state") or "unconfirmed") == "unconfirmed":
+                    state_origin_indices.pop(sc, None)
 
         market_analysis = analyze_market_window(
             snapshots_asc=snapshots_asc,
@@ -404,12 +439,43 @@ def replay_v4_day(
                     }
                 )
 
-        # P0-01: Detect any backfill dependency across target day, rolling history, or prior snapshot
-        window_has_backfill = any(
-            s.get("replay_tag") == "backfill_assisted_replay"
-            or any(d.get("origin_kind") == "historical_backfill" for d in (s.get("domains") or {}).values())
-            for s in snapshots_asc
+        # Wave 0.1: Accurately track which historical snapshots ACTUALLY contributed to trade_date calculations
+        # (never let an unrelated 60+ session old backfill permanently taint clean forward runs, while strictly
+        # preserving backfill_assisted_replay whenever target day OR any active rolling window / inherited state uses backfill!).
+        def _snap_has_backfill(s: Mapping[str, Any]) -> bool:
+            return bool(
+                s.get("replay_tag") == "backfill_assisted_replay"
+                or any(d.get("origin_kind") == "historical_backfill" for d in (s.get("domains") or {}).values())
+            )
+
+        target_idx = len(snapshots_asc) - 1
+        contributing_indices: set[int] = {target_idx}
+        sec_rows = list(market_analysis.get("sectors") or [])
+        m_dims = {str(d.get("dim_key") or ""): d for d in (market_analysis.get("market_dimensions_5") or [])}
+        used_prev_day = not has_prev_calendar_gap and len(snapshots_asc) >= 2
+        if used_prev_day:
+            contributing_indices.add(target_idx - 1)
+        if m_dims.get("liquidity", {}).get("ratio_5d") is not None:
+            contributing_indices.update(range(max(0, target_idx - 5), target_idx + 1))
+        for sr in sec_rows:
+            contributing_indices.update(_sector_step_window_indices(target_idx, sr))
+        # Also include 4-session shrinking_3d window whenever 4 contiguous trading sessions exist at target_idx
+        if target_idx >= 3:
+            c4_ok = all(
+                prev_trading_day(cal, str(snapshots_asc[k]["trade_date"])) == str(snapshots_asc[k - 1]["trade_date"])
+                for k in range(target_idx - 2, target_idx + 1)
+            )
+            if c4_ok:
+                contributing_indices.update(range(target_idx - 3, target_idx + 1))
+        # P2-02: Add ONLY exact per-sector state origin indices for sectors that actually carried active state into trade_date!
+        for sc, st in rolling_states.items():
+            if str(st.get("confirmed_state") or "unconfirmed") != "unconfirmed" or int(st.get("pending_streak") or 0) > 0:
+                contributing_indices.update(state_origin_indices.get(sc, ()))
+
+        backfill_contributing_dates = sorted(
+            str(snapshots_asc[i]["trade_date"]) for i in contributing_indices if _snap_has_backfill(snapshots_asc[i])
         )
+        window_has_backfill = bool(backfill_contributing_dates)
         prior_has_backfill = bool(
             prior_snapshot is not None and str(prior_snapshot.get("replay_tag", "")) == "backfill_assisted_replay"
         )
@@ -453,6 +519,8 @@ def replay_v4_day(
             extra_gaps.append(f"permission_denied_events_dropped:{perm_stats['permission_denied_events_dropped']}")
         if has_any_backfill:
             extra_gaps.append("backfill_assisted_replay_excluded_from_forward_stats")
+            if backfill_contributing_dates:
+                extra_gaps.append(f"backfill_contributing_dates:{','.join(backfill_contributing_dates)}")
             if rk == "formal":
                 extra_gaps.append("formal_settlement_suppressed_due_to_backfill_dependency")
 
@@ -501,7 +569,7 @@ def collect_v4_day(
     *,
     trade_date: str,
     run_id: str,
-    as_of_utc: str,
+    as_of_utc: str | None = None,
     v4_data_dir: str | Path | None = None,
     v3_data_dir: str | Path | None = None,
     record_kind: str = "formal",
@@ -519,7 +587,11 @@ def collect_v4_day(
     calendar_path: str | Path | None = None,
     clock: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
-    """Reuse existing V3 collectors while writing strictly into isolated v4/{market,events}.sqlite3."""
+    """Reuse existing V3 collectors while writing strictly into isolated v4/{market,events}.sqlite3.
+
+    When `as_of_utc` is omitted (None), live collection uses runtime clock without failing due to capture duration
+    and returns the actual max completion UTC timestamp as `as_of_utc`; when explicitly supplied, strict PIT ceiling holds!
+    """
     rk = validate_record_kind(record_kind)
     if type(allow_network) is not bool:
         raise Invalid("v4_allow_network_must_be_bool")
@@ -528,7 +600,7 @@ def collect_v4_day(
 
     paths = v4_paths(v4_data_dir, v3_data_dir=v3_data_dir)
     paths.root.mkdir(parents=True, exist_ok=True)
-    cutoff = normalize_utc_key(as_of_utc)
+    explicit_cutoff = normalize_utc_key(as_of_utc) if as_of_utc is not None else None
     tax = load_v2_taxonomy()
     v2_con = load_v2_contract()
     v3_con = load_v3_extension_contract(v2_contract=v2_con, v2_taxonomy=tax)
@@ -538,6 +610,7 @@ def collect_v4_day(
     try:
         market_receipt = None
         events_receipt = None
+        observed_ts: list[str] = []
         if include_market:
             resolved_369 = api_key_369
             resolved_ts = tushare_token
@@ -550,7 +623,7 @@ def collect_v4_day(
             market_receipt = collect_market_day(
                 trade_date=trade_date,
                 store=mkt_store,
-                as_of_utc=cutoff,
+                as_of_utc=explicit_cutoff,
                 run_id=run_id,
                 record_kind=rk,
                 origin_kind="live_capture",
@@ -563,11 +636,13 @@ def collect_v4_day(
                 calendar_path=calendar_path,
                 clock=clock,
             )
+            if isinstance(market_receipt, Mapping) and market_receipt.get("received_at_utc"):
+                observed_ts.append(normalize_utc_key(str(market_receipt["received_at_utc"])))
         if include_events:
             events_receipt = collect_v3_sources(
                 event_store=ev_store,
                 market_store=mkt_store,  # Routes BLS macro observations safely into v4/market.sqlite3
-                as_of_utc=cutoff,
+                as_of_utc=explicit_cutoff,
                 run_id=run_id,
                 record_kind=rk,
                 allow_network=allow_network,
@@ -576,10 +651,15 @@ def collect_v4_day(
                 include_fast_news=include_fast_news,
                 clock=clock,
             )
+            if isinstance(events_receipt, Mapping) and events_receipt.get("received_at_utc"):
+                observed_ts.append(normalize_utc_key(str(events_receipt["received_at_utc"])))
+        effective_as_of = explicit_cutoff if explicit_cutoff is not None else (
+            max(observed_ts) if observed_ts else normalize_utc_key(session_close_utc(trade_date))
+        )
         return {
             "status": "OK",
             "trade_date": trade_date,
-            "as_of_utc": cutoff,
+            "as_of_utc": effective_as_of,
             "record_kind": rk,
             "v4_market_db": str(paths.market_db),
             "v4_events_db": str(paths.events_db),
@@ -639,13 +719,55 @@ def run_v4_daily(
     if allow_network:
         assert_non_ci_network_allowed()
 
-    cutoff = normalize_utc_key(as_of_utc if as_of_utc is not None else session_close_utc(trade_date))
+    explicit_cutoff = normalize_utc_key(as_of_utc) if as_of_utc is not None else None
+    # P1-05: Check for an existing digest-verified review checkpoint BEFORE re-collecting when as_of_utc is omitted,
+    # so crash-recovery retries on the same run_id reuse the exact original cutoff with 0 extra network calls / 0 extra POSTs!
+    preloaded_review_res: dict[str, Any] | None = None
+    cand_run_dir: Path | None = None
+    if publish:
+        paths_chk = v4_paths(v4_data_dir, v3_data_dir=v3_data_dir)
+        cand_run_dir = _safe_run_dir(paths_chk.runs_dir, rk, run_id)
+        for ckpt_name, nested_key in (("review_audit.json", "review_result"), ("review_checkpoint.json", None)):
+            ckpt_path = cand_run_dir / ckpt_name
+            if not ckpt_path.is_file():
+                continue
+            saved_obj = json.loads(ckpt_path.read_text(encoding="utf-8"))
+            saved_rev = saved_obj.get(nested_key) if nested_key else saved_obj
+            if not isinstance(saved_rev, dict):
+                raise Invalid(f"v4_corrupt_saved_review:{ckpt_name}")
+            verify_review_result_digest(saved_rev)
+            saved_as_of = normalize_utc_key(str(saved_rev["as_of_utc"])) if saved_rev.get("as_of_utc") else None
+            if (
+                str(saved_rev.get("run_id") or "") != run_id
+                or str(saved_rev.get("trade_date") or "") != trade_date
+                or str(saved_rev.get("record_kind") or rk) != rk
+                or (explicit_cutoff is not None and saved_as_of is not None and saved_as_of != explicit_cutoff)
+            ):
+                raise Invalid(f"v4_saved_review_identity_mismatch:{ckpt_name}")
+            if preloaded_review_res is None:
+                preloaded_review_res = saved_rev
+                if explicit_cutoff is None and saved_as_of is not None:
+                    explicit_cutoff = saved_as_of
+            else:
+                prev_as_of = (
+                    normalize_utc_key(str(preloaded_review_res["as_of_utc"]))
+                    if preloaded_review_res.get("as_of_utc")
+                    else None
+                )
+                if (
+                    saved_as_of != prev_as_of
+                    or str(saved_rev.get("snapshot_id") or "") != str(preloaded_review_res.get("snapshot_id") or "")
+                    or str(saved_rev.get("snapshot_digest") or "") != str(preloaded_review_res.get("snapshot_digest") or "")
+                    or str(saved_rev.get("review_digest") or "") != str(preloaded_review_res.get("review_digest") or "")
+                ):
+                    raise Invalid(f"v4_saved_review_identity_mismatch:{ckpt_name}")
+
     collect_receipt = None
-    if collect_first:
+    if collect_first and preloaded_review_res is None:
         collect_receipt = collect_v4_day(
             trade_date=trade_date,
             run_id=run_id,
-            as_of_utc=cutoff,
+            as_of_utc=explicit_cutoff,
             v4_data_dir=v4_data_dir,
             v3_data_dir=v3_data_dir,
             record_kind=rk,
@@ -654,7 +776,14 @@ def run_v4_daily(
             source_transport=source_transport,
             akshare_runner=akshare_runner,
             local_table_path=local_table_path,
+            clock=clock,
         )
+    if explicit_cutoff is not None:
+        cutoff = explicit_cutoff
+    elif collect_receipt is not None and collect_receipt.get("as_of_utc"):
+        cutoff = normalize_utc_key(str(collect_receipt["as_of_utc"]))
+    else:
+        cutoff = normalize_utc_key(session_close_utc(trade_date))
 
     replay_res = replay_v4_day(
         trade_date=trade_date,
@@ -673,14 +802,9 @@ def run_v4_daily(
     )
     snapshot = replay_res["snapshot"]
 
-    # P1-09: Crash-recovery reuse — verify cryptographic review_digest on existing review_audit.json or
-    # review_checkpoint.json (written immediately after LLM review) so retries recover with 0 extra POSTs
-    # and tampered review files ALWAYS fail closed!
+    # P1-09: Crash-recovery reuse — verify cryptographic review_digest AND exact snapshot binding!
     review_res: dict[str, Any] | None = None
-    cand_run_dir: Path | None = None
-    if publish:
-        paths_chk = v4_paths(v4_data_dir, v3_data_dir=v3_data_dir)
-        cand_run_dir = _safe_run_dir(paths_chk.runs_dir, rk, run_id)
+    if publish and cand_run_dir is not None:
         for ckpt_name, nested_key in (("review_audit.json", "review_result"), ("review_checkpoint.json", None)):
             ckpt_path = cand_run_dir / ckpt_name
             if not ckpt_path.is_file():
@@ -696,8 +820,8 @@ def run_v4_daily(
                 or str(saved_rev.get("snapshot_digest") or "") != str(snapshot["snapshot_digest"])
             ):
                 raise Invalid(f"v4_saved_review_snapshot_mismatch:{ckpt_name}")
-            review_res = saved_rev
-            break
+            if review_res is None:
+                review_res = saved_rev
 
     if review_res is None:
         review_res = run_v4_dynamic_review(
@@ -818,7 +942,7 @@ def _build_parser() -> argparse.ArgumentParser:
     cl = sub.add_parser("collect", help="Reuse V3 collectors writing strictly into isolated v4/{market,events}.sqlite3.")
     cl.add_argument("--trade-date", required=True)
     cl.add_argument("--run-id", required=True)
-    cl.add_argument("--as-of-utc", required=True)
+    cl.add_argument("--as-of-utc", default=None)
     cl.add_argument("--v4-data-dir", default=None)
     cl.add_argument("--v3-data-dir", default=None)
     cl.add_argument("--record-kind", default="formal")
