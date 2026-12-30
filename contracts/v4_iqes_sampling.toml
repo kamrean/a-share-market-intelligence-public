@@ -1,0 +1,62 @@
+# IQES V1.0 Stratified Probability Sampling & Horvitz-Thompson Audit Contract
+
+[meta]
+schema_version = 1
+sampling_version = "iqes.sampling.v1.0"
+estimator = "horvitz_thompson"
+require_deterministic_seeded_prng = true
+require_inclusion_probability_recorded = true
+cannot_claim_market_wide_recall_when_uncollected = true
+require_separate_recall_tiers = [
+  "independent_gold_reference_recall",
+  "collected_candidate_pool_recall",
+  "market_wide_coverage_status",
+]
+
+[[strata]]
+stratum_id = "delivered_material"
+description = "All events rendered into user-facing Module 3 or Module 5"
+target_inclusion_prob_exact = "1/1"
+is_census = true
+
+[[strata]]
+stratum_id = "collected_gold_match"
+description = "All collected candidates matching independent pre-cutoff G_t"
+target_inclusion_prob_exact = "1/1"
+is_census = true
+
+[[strata]]
+stratum_id = "topk_boundary"
+description = "Unrendered candidates ranked immediately outside Top-K display cutoffs"
+target_inclusion_prob_exact = "1/2"
+is_census = false
+
+[[strata]]
+stratum_id = "procedural_with_material_cue"
+description = "Vetoed procedural filings containing severe operating/financial keywords"
+target_inclusion_prob_exact = "1/2"
+is_census = false
+
+[[strata]]
+stratum_id = "same_subject_deduped"
+description = "Secondary events collapsed by same-subject display deduplication"
+target_inclusion_prob_exact = "1/2"
+is_census = false
+
+[[strata]]
+stratum_id = "long_term_or_low_rel_overseas"
+description = "Beyond-7d calendar or A=0 overseas candidates"
+target_inclusion_prob_exact = "1/5"
+is_census = false
+
+[[strata]]
+stratum_id = "general_filtered_pool"
+description = "Remaining filtered noise/unverified candidates inside collected C_t"
+target_inclusion_prob_exact = "1/10"
+is_census = false
+
+[[strata]]
+stratum_id = "external_blind_spot_audit"
+description = "Independent non-V4 channel check for uncollected market events"
+target_inclusion_prob_exact = "1/1"
+is_census = true

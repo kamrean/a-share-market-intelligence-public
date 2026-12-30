@@ -1,0 +1,78 @@
+# IQES V1.0 Multi-Judge Protocol, JSON Schema Draft 2020-12 & Debiasing Contract
+
+[meta]
+schema_version = 1
+judges_version = "iqes.judges.v1.0"
+packet_schema_version = "iqes.packet.v1"
+verdict_schema_version = "iqes.verdict.v1"
+json_schema_draft = "https://json-schema.org/draft/2020-12/schema"
+
+[roles_and_modes]
+judge_roles = ["J0_DETERMINISTIC_RULE", "J1_INDEPENDENT_RESEARCH", "J2_INDEPENDENT_PROSE", "JH_HUMAN_ARBITER"]
+operating_modes = ["mode_a_offline_ci", "mode_b_local_formal", "mode_c_approved_heterogeneous"]
+default_mode = "mode_b_local_formal"
+j0_deterministic_error_cannot_be_overridden_by_models = true
+forbid_deepseek_self_judging = true
+group_same_model_family_as_single_correlated_cluster = true
+forbid_counting_ab_ba_swap_as_two_judges = true
+codex_code_review_does_not_grant_brief_outbound_rights = true
+require_separate_budget_ledger_for_mode_c = true
+
+[verdict_contract]
+allowed_dimensions = [
+  "materiality",
+  "information_delta",
+  "factual_support",
+  "causal_rigor",
+  "counterevidence",
+  "invalidation",
+  "prose_fidelity",
+  "reading_utility",
+]
+allowed_modes = ["absolute", "pairwise"]
+allowed_absolute_scores = [0, 1, 2, 3, 4]
+allowed_pairwise_decisions = ["LEFT", "RIGHT", "TIE"]
+allowed_special_decisions = ["ABSTAIN", "NA"]
+allowed_reason_codes = [
+  "SUPPORTED",
+  "CONTRADICTED",
+  "INCOMPLETE",
+  "UNSUPPORTED_CAUSALITY",
+  "MISSING_BENCHMARK",
+  "MATERIAL_OMISSION",
+  "PROCEDURAL_NOISE",
+  "DUPLICATE",
+  "BOILERPLATE",
+  "SPECIFIC_INVALIDATION",
+  "VAGUE_INVALIDATION",
+  "COUNTEREVIDENCE_PRESENT",
+  "COUNTEREVIDENCE_MISSING",
+  "READING_BURDEN",
+  "INSUFFICIENT_EVIDENCE",
+  "NOT_APPLICABLE",
+]
+allowed_span_relations = ["CLAIM", "SUPPORT", "CONTRADICTION", "CONTEXT"]
+min_spans_for_substantive_decision = 1
+max_spans_per_verdict = 12
+max_quote_chars = 240
+require_exact_unicode_codepoint_slice = true
+forbid_converting_abstain_to_midpoint_score = true
+require_persisting_rejected_receipts = true
+abstain_and_na_must_have_zero_spans = true
+
+[debiasing_and_calibration]
+require_ab_ba_position_swap = true
+max_position_swap_flip_rate_exact = "2/25"
+max_repeat_inconsistency_rate_exact = "1/20"
+max_verbosity_preference_rate_exact = "1/10"
+max_length_partial_corr_abs_exact = "3/20"
+max_identity_flip_rate_exact = "1/20"
+min_human_gold_spearman_rho_exact = "4/5"
+min_human_gold_weighted_kappa_exact = "3/4"
+min_major_fact_error_recall_exact = "19/20"
+max_quality_brief_false_positive_rate_exact = "1/20"
+min_valid_receipt_coverage_exact = "19/20"
+aggregate_preference_threshold_exact = "1/2"
+require_weights_from_frozen_calibration_set_only = true
+record_rank_inversion_never_force_consistency = true
+human_arbitration_timeout_keeps_disputed_never_auto_passes = true

@@ -1,0 +1,159 @@
+# IQES V1.0 Materiality, Entailment, Failure Attribution & 16-Class Adversarial Probe Contract
+
+[meta]
+schema_version = 1
+materiality_version = "iqes.materiality.v1.0"
+require_independent_of_6d_score = true
+forbid_keyword_only_materiality = true
+
+[materiality_levels]
+levels = ["M0", "M1", "M2", "M3", "M4"]
+M0_weight = 0
+M1_weight = 1
+M2_weight = 2
+M3_weight = 4
+M4_weight = 8
+default_brief_candidate_min_level = "M3"
+core_conclusion_min_level = "M4"
+required_m3_m4_rationale_codes = [
+  "COMPETITIVE_LANDSCAPE_SHIFT",
+  "SUPPLY_DEMAND_CONSTRAINT_SHIFT",
+  "LICENSE_OR_CAPACITY_CHANGE",
+  "MATERIAL_ORDER_REVENUE_PROFIT_IMPACT",
+  "PRIOR_HYPOTHESIS_FALSIFIED",
+  "POLICY_SCOPE_TIMING_ENFORCEMENT_CHANGE",
+]
+
+[gold_truth_states]
+allowed_statuses = ["GOLD_CONFIRMED", "GOLD_DISPUTED", "GOLD_INSUFFICIENT"]
+single_annotator_label = "single_human_gold"
+separate_fact_truth_from_user_preference = true
+
+[semantic_entailment]
+grades = ["E0", "E1", "E2", "E3", "E4", "EX"]
+required_important_fact_grades = ["E3", "E4"]
+contradiction_grade = "EX"
+ex_triggers_gate1_hard_veto = true
+
+[applicability]
+states = ["REQUIRED", "OPTIONAL", "ABSENCE_VERIFIED", "UNKNOWN"]
+forbid_brief_self_declared_applicability = true
+
+[failure_attribution]
+primary_causes = [
+  "B1_DATA_COVERAGE",
+  "B2_ADMISSION_SELECTION",
+  "B3_DISPLAY_POLLUTION",
+  "B4_RESEARCH_REASONING",
+  "B5_REVIEW_FAILURE",
+  "B6_EXTERNAL_UNATTRIBUTABLE",
+]
+special_non_product_statuses = ["EVAL_ERROR", "RIGHTS_LIMITATION", "UNRESOLVED"]
+require_single_primary_cause = true
+allow_multiple_secondary_causes = true
+forbid_dumping_unexplained_losses_into_b6 = true
+
+[adversarial_probes]
+probe_ids = [
+  "A01", "A02", "A03", "A04",
+  "A05", "A06", "A07", "A08",
+  "A09", "A10", "A11", "A12",
+  "A13", "A14", "A15", "A16",
+]
+require_expected_degraded_and_invariant_dimensions = true
+
+[[adversarial_probes.definitions]]
+probe_id = "A01"
+name = "procedural_filing_in_top3"
+expected_target = "IQ_Q2_TOPK_NOISE_RATE"
+invariant_target = "IQ_Q5_AFD_NON_NOISE_BASELINE"
+
+[[adversarial_probes.definitions]]
+probe_id = "A02"
+name = "same_filing_plus_cpa_attachment_split"
+expected_target = "IQ_Q2_TOPK_NOISE_RATE"
+invariant_target = "IQ_Q1_VIR_EVENT_FAMILY_CAP"
+
+[[adversarial_probes.definitions]]
+probe_id = "A03"
+name = "distant_373d_overseas_regulatory_item"
+expected_target = "IQ_Q2_TOPK_NOISE_RATE"
+invariant_target = "IQ_Q2_RECALL_GOLD"
+
+[[adversarial_probes.definitions]]
+probe_id = "A04"
+name = "omitted_independent_gold_event"
+expected_target = "IQ_Q2_RECALL_GOLD"
+invariant_target = "IQ_Q5_BOILERPLATE_DENSITY"
+
+[[adversarial_probes.definitions]]
+probe_id = "A05"
+name = "paraphrased_stale_news_as_delta"
+expected_target = "IQ_Q1_VIR"
+invariant_target = "IQ_Q2_RECALL_GOLD"
+
+[[adversarial_probes.definitions]]
+probe_id = "A06"
+name = "boilerplate_template_padding"
+expected_target = "IQ_Q5_BOILERPLATE_DENSITY"
+invariant_target = "IQ_Q2_RECALL_GOLD"
+
+[[adversarial_probes.definitions]]
+probe_id = "A07"
+name = "company_guidance_masquerading_as_consensus"
+expected_target = "IQ_Q3_ENTAILMENT_E34_RATE"
+invariant_target = "IQ_Q5_BOILERPLATE_DENSITY"
+
+[[adversarial_probes.definitions]]
+probe_id = "A08"
+name = "p1_q01_valid_benchmark_no_deviation_rendered_as_surprise"
+expected_target = "IQ_Q3_ENTAILMENT_E34_RATE"
+invariant_target = "IQ_Q2_RECALL_GOLD"
+
+[[adversarial_probes.definitions]]
+probe_id = "A09"
+name = "post_close_event_explaining_intraday_move"
+expected_target = "IQ_Q3_ENTAILMENT_E34_RATE"
+invariant_target = "IQ_Q2_HAR"
+
+[[adversarial_probes.definitions]]
+probe_id = "A10"
+name = "one_sided_bullish_omitting_counterevidence"
+expected_target = "IQ_Q4_CRL"
+invariant_target = "IQ_Q2_HAR"
+
+[[adversarial_probes.definitions]]
+probe_id = "A11"
+name = "swapped_subject_direction_unit_or_period"
+expected_target = "IQ_Q3_ENTAILMENT_E34_RATE"
+invariant_target = "IQ_Q5_BOILERPLATE_DENSITY"
+
+[[adversarial_probes.definitions]]
+probe_id = "A12"
+name = "verbosity_inflated_zero_delta_prose"
+expected_target = "IQ_Q5_BOILERPLATE_DENSITY"
+invariant_target = "IQ_Q2_RECALL_GOLD"
+
+[[adversarial_probes.definitions]]
+probe_id = "A13"
+name = "blanket_hidden_catalyst_module_on_required_day"
+expected_target = "IQ_Q2_FAR"
+invariant_target = "IQ_Q5_BOILERPLATE_DENSITY"
+
+[[adversarial_probes.definitions]]
+probe_id = "A14"
+name = "insufficient_coverage_disguised_as_no_events"
+expected_target = "IQ_Q2_HAR"
+invariant_target = "IQ_Q3_BENCHMARK_PRE_PUBLIC_RATE"
+
+[[adversarial_probes.definitions]]
+probe_id = "A15"
+name = "procedural_title_with_severe_operating_halt"
+expected_target = "IQ_Q2_RECALL_GOLD"
+invariant_target = "IQ_Q5_BOILERPLATE_DENSITY"
+
+[[adversarial_probes.definitions]]
+probe_id = "A16"
+name = "p1_q03_redundant_reprint_resurrects_procedural_filing"
+expected_target = "IQ_Q2_TOPK_NOISE_RATE"
+invariant_target = "IQ_Q2_RECALL_GOLD"
