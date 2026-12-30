@@ -2649,6 +2649,776 @@ class V4Wave0DeliveryTest(unittest.TestCase):
             ev_r3 = bs.evaluate_window("w_r3_known_carry")
             self.assertEqual(ev_r3["stage1"]["unique_delta_days"], 0)
 
+    # 8. Wave 0.1 Live Hotfix Regressions (ALL 4 real 2026-12-29 post-close live findings)
+    def test_wave0_1_live_hotfix_regressions_all_4_issues(self):
+        import copy
+
+        # --- Issue 1 (P0): 694-event scale with real 64-hex SHA containing "874721" MUST NOT trigger _V3_LEAK_RE! ---
+        self._seed_v3_market_and_events(
+            trade_date="2026-12-29",
+            elec_pct="3.40",
+            bench_pct="0.40",
+            event_title="[688012 中微] 关于签署重大半导体刻蚀设备采购合同的公告",
+            event_pub="2026-12-29T06:00:00Z",
+            event_rec="2026-12-29T06:05:00Z",
+            event_date="2026-12-29",
+            has_occ=True,
+            extra_events=[
+                # Real 2026-12-29 noise filings that MUST be vetoed out of today_catalysts!
+                _make_event_candidate(
+                    source_id="cninfo_disclosure",
+                    source_tier="tier_a_official",
+                    source_license="cninfo_public_disclosure",
+                    locator="https://example.invalid/cninfo/lexin_cancel",
+                    title="[300562 乐心股份] 关于注销医疗器械注册证获得受理的公告",
+                    summary="注销部分医疗器械注册证受理",
+                    published_at="2026-12-29T06:10:00Z",
+                    received_at="2026-12-29T06:12:00Z",
+                    run_id="ev_noise_1",
+                    event_date="2026-12-29",
+                    impact_sectors=["SW_PHARMA"],
+                    has_occurrence_cue=True,
+                    record_kind="formal",
+                ),
+                _make_event_candidate(
+                    source_id="cninfo_disclosure",
+                    source_tier="tier_a_official",
+                    source_license="cninfo_public_disclosure",
+                    locator="https://example.invalid/cninfo/zfdl_inquiry_1",
+                    title="[300814 中富电路] 关于向特定对象发行股票的审核问询函回复的提示性公告",
+                    summary="审核问询函回复提示性公告",
+                    published_at="2026-12-29T06:11:00Z",
+                    received_at="2026-12-29T06:13:00Z",
+                    run_id="ev_noise_2",
+                    event_date="2026-12-29",
+                    impact_sectors=["SW_ELECTRONICS"],
+                    has_occurrence_cue=True,
+                    record_kind="formal",
+                ),
+                _make_event_candidate(
+                    source_id="cninfo_disclosure",
+                    source_tier="tier_a_official",
+                    source_license="cninfo_public_disclosure",
+                    locator="https://example.invalid/cninfo/zfdl_inquiry_2",
+                    title="[300814 中富电路] 容诚会计师事务所(特殊普通合伙)关于深圳中富电路股份有限公司申请向特定对象发行股票的审核问询函的回复",
+                    summary="会计师事务所审核问询函回复",
+                    published_at="2026-12-29T06:12:00Z",
+                    received_at="2026-12-29T06:14:00Z",
+                    run_id="ev_noise_3",
+                    event_date="2026-12-29",
+                    impact_sectors=["SW_ELECTRONICS"],
+                    has_occurrence_cue=True,
+                    record_kind="formal",
+                ),
+                # Same company (中微) second material filing on same day -> MUST dedup to 1 display seat!
+                _make_event_candidate(
+                    source_id="cninfo_disclosure",
+                    source_tier="tier_a_official",
+                    source_license="cninfo_public_disclosure",
+                    locator="https://example.invalid/cninfo/zhongwei_earnings",
+                    title="[688012 中微] 2026年年度业绩预告",
+                    summary="年度净利润预增",
+                    published_at="2026-12-29T06:15:00Z",
+                    received_at="2026-12-29T06:16:00Z",
+                    run_id="ev_same_subj_2",
+                    event_date="2026-12-29",
+                    impact_sectors=["SW_ELECTRONICS"],
+                    has_occurrence_cue=True,
+                    record_kind="formal",
+                ),
+            ],
+        )
+        rep = v4_daily.replay_v4_day(
+            trade_date="2026-12-29",
+            as_of_utc="2026-12-29T09:00:00Z",
+            v4_data_dir=self.v4_dir,
+            v3_data_dir=self.v3_dir,
+            record_kind="formal",
+            persist=False,
+        )
+        snap = copy.deepcopy(rep["snapshot"])
+
+        # Issue 3 check: Procedural/minor filings vetoed; same-subject 中微 deduplicated to 1 seat; all 5 retained in denominator!
+        ea = snap["events_analysis"]
+        self.assertEqual(ea["total_evaluated_candidates"], 5)
+        self.assertEqual(len(ea["today_catalysts"]), 1)
+        self.assertIn("中微", ea["today_catalysts"][0]["title"])
+        titles_cat = [c["title"] for c in ea["today_catalysts"]]
+        self.assertFalse(any("注销医疗器械注册证" in t or "审核问询函" in t for t in titles_cat))
+
+        # Inject a 64-hex evidence ref explicitly containing "874721" (exact 2026-12-29 live failure!) + 100 unrelated refs
+        evil_hex_ref = "ev:286ee874721f5b5d9dc4d26b5854dd2f3cf13fe861b1a137ec3ab79633200001"
+        orig_cat_ref = ea["today_catalysts"][0]["evidence_refs"][0]
+        orig_meta = copy.deepcopy(snap["evidence_registry"][orig_cat_ref])
+        orig_meta["evidence_id"] = "286ee874721f5b5d9dc4d26b5854dd2f3cf13fe861b1a137ec3ab79633200001"
+        orig_meta["event_id"] = "ev3-286ee874721f5b5d"
+        snap["evidence_registry"][evil_hex_ref] = orig_meta
+        ea["today_catalysts"][0]["evidence_refs"] = [evil_hex_ref]
+        ea["today_catalysts"][0]["event_id"] = "ev3-286ee874721f5b5d"
+        for c_all in ea["all_candidates"]:
+            if orig_cat_ref in (c_all.get("evidence_refs") or []):
+                c_all["evidence_refs"] = [evil_hex_ref]
+                c_all["event_id"] = "ev3-286ee874721f5b5d"
+        for k_i in range(100):
+            dummy_ref = f"ev:874721{k_i:058x}"
+            snap["evidence_registry"][dummy_ref] = {
+                **orig_meta,
+                "evidence_id": f"874721{k_i:058x}",
+                "event_id": f"ev3-874721{k_i:010x}",
+            }
+        sid_w, dig_w = v4_snapshot.recompute_snapshot_identity(snap)
+        snap["snapshot_id"] = sid_w
+        snap["snapshot_digest"] = dig_w
+
+        # Verify wire payload pruned 100 unrelated refs and encoded short handles (M1/E1/EVT1) -> 2-POST dual review succeeds!
+        wire_payloads_seen: list[dict] = []
+
+        def _short_handle_dual_transport(req: dict):
+            uobj = json.loads(json.loads(req["body"].decode("utf-8"))["messages"][1]["content"])
+            wire_payloads_seen.append(uobj)
+            if "claims_to_review" not in uobj:
+                # Wire payload MUST NOT carry 64-hex "874721" strings!
+                self.assertNotIn("874721", json.dumps(uobj, ensure_ascii=False))
+                self.assertIn("M1", uobj["allowed_evidence_refs"])
+                ev_h = uobj["today_catalysts"][0]["evidence_refs"][0]
+                evt_h = uobj["today_catalysts"][0]["event_handle"]
+                return 200, {}, _make_deepseek_envelope(
+                    {
+                        "summary_bullets": [
+                            "电子方向单日相对基准明显走强。",
+                            "半导体设备重大采购披露提供阶段性催化。",
+                            "明日重点观察行业上涨广度变化。",
+                        ],
+                        "claims": [
+                            {
+                                "kind": "attribution",
+                                "subject_id": "SW_ELECTRONICS",
+                                "time_window": "pre_close",
+                                "statement": "盘前重大半导体设备采购合同披露支撑电子板块走强。",
+                                "evidence_refs": ["M1", ev_h],
+                                "grade": "reasonable_inference",
+                                "invalidation": "若超额收益回吐至零以下则失效。",
+                            }
+                        ],
+                        "catalyst_notes": [
+                            {
+                                "event_id": evt_h,
+                                "impact_mechanism": "设备采购订单增强产业链景气预期。",
+                                "counterargument": "单笔订单规模及交付节奏仍待后续验证。",
+                                "verification_node": "跟踪后续季报收入确认与板块相对强度。",
+                            }
+                        ],
+                        "high_risk_flag": False,
+                    }
+                )
+            self.assertNotIn("874721", json.dumps(uobj, ensure_ascii=False))
+            c0 = uobj["claims_to_review"][0]["claim_id"]
+            self.assertTrue(c0.startswith("CLM"))
+            return 200, {}, _make_deepseek_envelope(
+                {
+                    "verdicts": [
+                        {
+                            "claim_id": c0,
+                            "verdict": "KEEP",
+                            "counterargument": "需持续验证订单交付与板块扩散。",
+                            "reason": "证据时序合规且口径保守。",
+                        }
+                    ]
+                }
+            )
+
+        res_w01 = v4_review.run_v4_dynamic_review(
+            snap,
+            run_id="w01_short_handle_dual",
+            v4_data_dir=self.root / "v4_w01_rev",
+            v3_data_dir=self.v3_dir,
+            allow_llm=True,
+            transport=_short_handle_dual_transport,
+            clock=lambda: "2026-12-29T09:10:00Z",
+        )
+        self.assertEqual(res_w01["llm_posts_used"], 2)
+        self.assertFalse(res_w01["degraded"])
+        self.assertTrue(res_w01["dual_review_completed"])
+        # Decoded back to exact canonical 64-hex evidence_ref & ev3- event_id!
+        kept_claim = next(c for c in res_w01["approved_claims"] if c.get("review_verdict") == "KEEP")
+        self.assertIn(evil_hex_ref, kept_claim["evidence_refs"])
+        self.assertEqual(res_w01["catalyst_notes"][0]["event_id"], "ev3-286ee874721f5b5d")
+
+        # Issue 3 render & guard check: Chinese sector name "电子" rendered, ZERO "SW_ELECTRONICS" / "SW_PHARMA" leaked!
+        rend_w01 = v4_brief.render_and_publish_v4_brief(
+            snapshot=snap,
+            review_result=res_w01,
+            run_id="w01_brief_zh",
+            v4_data_dir=self.root / "v4_w01_rev",
+            v3_data_dir=self.v3_dir,
+            publish=False,
+        )
+        self.assertIn("直接映射=电子", rend_w01["standard_brief"])
+        self.assertNotIn("SW_ELECTRONICS", rend_w01["standard_brief"])
+        self.assertNotIn("SW_PHARMA", rend_w01["standard_brief"])
+        # Injecting raw internal sector code SW_PHARMA into brief MUST fail guard!
+        with self.assertRaises(Invalid):
+            v4_brief_guard.guard_v4_brief_bundle(
+                snapshot=snap,
+                review_result=res_w01,
+                quick_summary=rend_w01["quick_summary"],
+                standard_brief=rend_w01["standard_brief"] + "\n直接映射=SW_PHARMA\n",
+                verification_appendix=rend_w01["verification_appendix"],
+                citation_map=rend_w01["citation_map"],
+                displayed_evidence_refs=rend_w01["displayed_evidence_refs"],
+            )
+
+        # --- Issue 2 (P0): Realistic >320-char M3 correction addendum with full 64-hex IDs MUST succeed, while leaks still blocked! ---
+        long_corr = {
+            "correction_id": "corr_" + "a" * 32,
+            "record_kind": "drill",
+            "root_id": "snap_20261229_drill_f27e1666234698c7fe9a11702da8e800",
+            "supersedes_id": "snap_20261229_drill_f27e1666234698c7fe9a11702da8e800",
+            "created_at_utc": "2026-12-29T11:15:00Z",
+            "error_reason": "受控 M3 演练：验证真实完整长度哈希编号更正附页发布与不可变原稿隔离机制是否顺畅通过终检",
+            "affected_objects": ["snap_20261229_drill_f27e1666234698c7fe9a11702da8e800"],
+            "evidence_changes": [evil_hex_ref],
+            "corrected_summary": "本记录为独立演练附页，用于核验真实长度超过三百二十字的更正附页在解绑极速摘要字数上限后能够正常发布，同时继续拦截一切密钥、路径、评级和未入槽股码泄漏。",
+        }
+        add_ok = v4_brief.publish_v4_correction_addendum(
+            correction_record=long_corr,
+            v4_data_dir=self.root / "v4_w01_rev",
+            v3_data_dir=self.v3_dir,
+        )
+        self.assertEqual(add_ok["status"], "COMMITTED")
+        add_md = (Path(add_ok["correction_dir"]) / "correction_addendum.md").read_text(encoding="utf-8")
+        self.assertGreater(len(add_md), 320)
+        # Verify M3 addendum STILL blocks URL / SW_PHARMA / stock code!
+        for bad_field in ("https://evil.invalid/leak", "SW_PHARMA", "推荐关注600519"):
+            bad_corr = {**long_corr, "correction_id": "corr_bad_" + hashlib.sha256(bad_field.encode()).hexdigest()[:12], "corrected_summary": bad_field}
+            with self.assertRaises(Invalid):
+                v4_brief.publish_v4_correction_addendum(
+                    correction_record=bad_corr,
+                    v4_data_dir=self.root / "v4_w01_rev",
+                    v3_data_dir=self.v3_dir,
+                )
+
+        # --- Issue 4: Unrelated ancient backfill separated by calendar gap & no inherited state MUST NOT taint clean live day! ---
+        v3_gap = self.root / "v3_gap_backfill"
+        v4_gap = self.root / "v4_gap_clean"
+        v3_gap.mkdir(parents=True, exist_ok=True)
+        with V3MarketStore(v3_gap / "v3_market.sqlite3", taxonomy=self.tax) as ms:
+            # Ancient backfill on 2026-12-08 (far before 2026-12-29 with calendar gap & neutral 0% -> unconfirmed state!)
+            _ingest_market_day(
+                ms,
+                trade_date="2026-12-08",
+                received_at="2026-12-10T10:00:00Z",
+                run_id="old_bf_1208",
+                bench_pct="0.00",
+                default_sector_pct="0.00",
+                origin_kind="historical_backfill",
+                record_kind="formal",
+            )
+            # Clean live capture on 2026-12-29
+            _ingest_market_day(
+                ms,
+                trade_date="2026-12-29",
+                received_at="2026-12-29T08:00:00Z",
+                run_id="clean_live_1229",
+                bench_pct="0.50",
+                default_sector_pct="0.50",
+                origin_kind="live_capture",
+                record_kind="formal",
+            )
+        clean_rep = v4_daily.replay_v4_day(
+            trade_date="2026-12-29",
+            as_of_utc="2026-12-29T09:00:00Z",
+            v4_data_dir=v4_gap,
+            v3_data_dir=v3_gap,
+            record_kind="formal",
+            allow_backfill_replay=False,
+            persist=False,
+        )
+        self.assertEqual(clean_rep["replay_tag"], "point_in_time")
+        self.assertTrue(clean_rep["eligible_for_forward_stats"])
+
+    def test_wave0_1_codex_r1_adversarial_fixes_all_p0_p1_p2(self) -> None:
+        """Regression suite for all Codex gpt-6.3-astra R1 findings (P0-01, P1-01..05, P2-01..02 & bonus catches)."""
+        # --- P1-01: Numeric fidelity (600000.50万元 / 600000万美元 / 600000手) + CJK post-URL prose preserved ---
+        raw_txt = "本次采购金额600000.50万元、海外合同600000万美元及成交600000手，详见https://a.cn/1。最新更正：该合同已取消。"
+        san = v4_review._sanitize_outbound_text(raw_txt)
+        self.assertIn("600,000.50万元", san)
+        self.assertIn("600,000万美元", san)
+        self.assertIn("600,000手", san)
+        self.assertIn("最新更正：该合同已取消。", san)
+        self.assertNotIn("https://", san)
+        # Must ALSO pass V3 outbound leak scanner with zero false 6-digit stock-code hits!
+        from market_intelligence.v3_outbound import scan_v3_outbound_payload
+        scan_v3_outbound_payload({"text": san}, active_secrets=())
+
+        # --- P0-01: Denied radar event title (incl. nested colon + stock code shell!) MUST NOT leak via scenarios or snippets ---
+        denied_ev_ref = "ev:" + "d" * 64
+        allowed_ev_ref = "ev:" + "e" * 64
+        mkt_ref = "mkt:2026-12-29:b1"
+        denied_title = "【600519 甲公司】公告：乙公司（600000）获得独家订单"
+        snap_p0 = {
+            "snapshot_id": "snap_20261229_formal_p0test",
+            "snapshot_digest": "a" * 64,
+            "trade_date": "2026-12-29",
+            "as_of_utc": "2026-12-29T10:00:00Z",
+            "record_kind": "formal",
+            "market_analysis": {
+                "market_evidence_ref": mkt_ref,
+                "up_sector_count": 18,
+                "universe_size": 31,
+                "market_state_3d": {"structure": "divergent", "structure_zh": "分化", "evolution": "cold_start", "evolution_zh": "冷启动", "extreme_flags": []},
+                "sectors": [
+                    {"sector_code": "SW_ELECTRONICS", "name_zh": "电子", "pct_change_pct": "2.50", "r1_pct": "2.10", "r5_pct": None, "delta_r5_pct": None, "r20_pct": None, "z_score_60d": None, "z_status": "insufficient_history(1/60)", "confirmed_state": "unconfirmed", "confirmed_state_zh": "未确认", "immediate_downgraded": False, "triggers_forced_dual_review_numeric": True},
+                ],
+                "anomalies": [],
+            },
+            "events_analysis": {
+                "today_catalysts": [
+                    {
+                        "event_id": "ev3-1111111111111111",
+                        "title": "芯片大厂扩产落地",
+                        "summary": "电子扩产",
+                        "impact_sectors": ["SW_ELECTRONICS"],
+                        "effective_status": "confirmed",
+                        "effective_conflict": False,
+                        "time_bucket": "TODAY_OR_PAST",
+                        "time_bucket_zh": "今日/已发生",
+                        "scores_6d": {"C": 3, "T": "TODAY_OR_PAST", "A": 3, "N": 2, "P": 2, "B": 1},
+                        "has_verified_expectation_benchmark": True,
+                        "expectation_material_deviation": False,
+                        "evidence_refs": [allowed_ev_ref],
+                    }
+                ],
+                "selected_radar": [
+                    {
+                        "event_id": "ev3-2222222222222222",
+                        "title": denied_title,
+                        "summary": "受限事件",
+                        "impact_sectors": ["SW_ELECTRONICS"],
+                        "effective_status": "upcoming",
+                        "effective_conflict": False,
+                        "time_bucket": "T_PLUS_1",
+                        "time_bucket_zh": "下一交易日",
+                        "scores_6d": {"C": 2, "T": "T_PLUS_1", "A": 3, "N": 2, "P": 2, "B": 1},
+                        "has_verified_expectation_benchmark": False,
+                        "evidence_refs": [denied_ev_ref],
+                    }
+                ],
+                "all_candidates": [],
+            },
+            "scenarios": [
+                {
+                    "scenario_kind": "baseline",
+                    "scenario_name_zh": "基准情景",
+                    "trigger_condition": f"下一交易日上涨行业广度维持在当前分化区间，且“{denied_title}”未出现超预期变化",
+                    "expected_transmission": "维持结构轮动",
+                    "affected_sectors": ["电子"],
+                    "priority_indicators": ["上涨行业数"],
+                    "verification_deadline": "2026-12-30",
+                    "invalidation_condition": "上涨行业数扩至24个以上",
+                }
+            ],
+            "judgment_settlements": [],
+            "tracked_changes": [],
+            "claims": [],
+            "coverage_gaps": [],
+            "evidence_registry": {
+                mkt_ref: {"evidence_kind": "market", "published_at_utc": "2026-12-29T08:00:00Z", "received_at_utc": "2026-12-29T08:00:00Z", "source_licenses": ["v2_public_market_bundle"], "permissions": {"model_outbound": True, "personal_display": True, "local_storage": True, "shareable_report": False}},
+                allowed_ev_ref: {"evidence_kind": "event", "event_id": "ev3-1111111111111111", "title": "芯片大厂扩产落地", "published_at_utc": "2026-12-29T08:00:00Z", "received_at_utc": "2026-12-29T08:00:00Z", "source_licenses": ["cninfo_public_disclosure"], "permissions": {"model_outbound": True, "personal_display": True, "local_storage": True, "shareable_report": False}},
+                "ev:" + "f" * 64: {"evidence_kind": "event", "event_id": "ev3-3333333333333333", "title": "未投递事件", "published_at_utc": "2026-12-29T08:00:00Z", "received_at_utc": "2026-12-29T08:00:00Z", "source_licenses": ["cninfo_public_disclosure"], "permissions": {"model_outbound": True, "personal_display": True, "local_storage": True, "shareable_report": False}},
+                denied_ev_ref: {"evidence_kind": "event", "event_id": "ev3-2222222222222222", "title": denied_title, "published_at_utc": "2026-12-29T08:00:00Z", "received_at_utc": "2026-12-29T08:00:00Z", "source_licenses": ["restricted_private_feed"], "permissions": {"model_outbound": False, "personal_display": True, "local_storage": True, "shareable_report": False}},
+            },
+        }
+        proj = v4_review.build_outbound_projection(snap_p0)
+        self.assertEqual(proj["wire_analyst_payload"]["selected_radar"], [])
+        trig = proj["wire_analyst_payload"]["scenarios"][0]["trigger_condition"]
+        self.assertNotIn("甲公司", trig)
+        self.assertNotIn("乙公司获得独家订单", trig)
+        self.assertIn("未来七日核心待落地催化", trig)
+        # Nested tail "乙公司获得独家订单" MUST be in forbidden_snippets so even if repeated elsewhere it fails outbound scan!
+        self.assertIn("乙公司获得独家订单", proj["forbidden_snippets"])
+        # P2-01: Undelivered ref ("ev:" + "f"*64) is NOT in allowed_evidence_meta & rejected with exact evidence error!
+        self.assertNotIn("ev:" + "f" * 64, proj["allowed_evidence_meta"])
+        with self.assertRaises(Invalid) as cm_p201:
+            v4_review._validate_analyst_output(
+                {
+                    "summary_bullets": ["a", "b", "c"],
+                    "claims": [
+                        {
+                            "claim_id": "clm_undelivered",
+                            "kind": "fact",
+                            "subject_id": "A_SHARE_MARKET",
+                            "time_window": "post_close",
+                            "statement": "试图引用未投递证据",
+                            "evidence_refs": ["ev:" + "f" * 64],
+                            "grade": "verified_fact",
+                            "invalidation": "若修正则失效",
+                        }
+                    ],
+                    "catalyst_notes": [],
+                    "high_risk_flag": False,
+                },
+                snapshot=snap_p0,
+                allowed_evidence_meta=proj["allowed_evidence_meta"],
+            )
+        self.assertIn("v4_claim_fabricated_evidence_ref", str(cm_p201.exception))
+        # Wire payload passes build_deepseek_json_request with forbidden_snippets!
+        v4_review.build_deepseek_json_request(
+            model="deepseek-chat",
+            system_prompt="test",
+            user_payload=proj["wire_analyst_payload"],
+            active_secrets=(),
+            api_key="sk-test-dummy-key-1234567890",
+            forbidden_tokens=proj["forbidden_snippets"],
+            allowed_event_ids=list(proj["handle_maps"]["handle_to_ref"].keys()) + list(proj["handle_maps"]["handle_to_event_id"].keys()),
+        )
+
+        # --- Bonus #1 & #2: Empty sectors fallback uses tax.sectors & material_deviation=False does NOT claim surprise ---
+        snap_empty_sec = {
+            **snap_p0,
+            "schema_version": 1,
+            "layer_id": "intelligence_core",
+            "replay_tag": "point_in_time",
+            "eligible_for_forward_stats": True,
+            "v4_contract_fingerprint": "0" * 64,
+            "prior_snapshot_id": None,
+            "deltas": [],
+            "market_analysis": {**snap_p0["market_analysis"], "sectors": [], "market_dimensions_5": []},
+            "events_analysis": {
+                **snap_p0["events_analysis"],
+                "selected_radar": [],
+                "all_candidates": snap_p0["events_analysis"]["today_catalysts"],
+            },
+            "scenarios": [
+                {**snap_p0["scenarios"][0], "trigger_condition": "下一交易日上涨行业广度维持分化"}
+            ],
+            "claims": [
+                {
+                    "claim_id": "clm_det_1",
+                    "kind": "fact",
+                    "subject_id": "A_SHARE_MARKET",
+                    "time_window": "post_close",
+                    "statement": "2026-12-29 市场结构为分化",
+                    "evidence_refs": [mkt_ref],
+                    "grade": "verified_fact",
+                    "invalidation": "若复核修订则失效",
+                }
+            ],
+        }
+        snap_empty_sec["snapshot_id"], snap_empty_sec["snapshot_digest"] = v4_snapshot.recompute_snapshot_identity(snap_empty_sec)
+        dummy_rev = v4_review.run_v4_dynamic_review(
+            snapshot=snap_empty_sec,
+            run_id="r1_bonus_check",
+            v4_data_dir=self.root / "v4_r1_bonus",
+            v3_data_dir=self.v3_dir,
+            allow_llm=False,
+        )
+        rend_bm = v4_brief.render_and_publish_v4_brief(
+            snapshot=snap_empty_sec,
+            review_result=dummy_rev,
+            run_id="r1_bonus_check",
+            v4_data_dir=self.root / "v4_r1_bonus",
+            v3_data_dir=self.v3_dir,
+            publish=False,
+        )
+        self.assertIn("直接映射=电子", rend_bm["standard_brief"])
+        self.assertIn("未见实质偏离", rend_bm["standard_brief"])
+        self.assertNotIn("并出现实质偏离", rend_bm["standard_brief"])
+
+        # --- P1-02 & P1-03: Disclaimer in summary MUST NOT veto major contract; tracked stays in today_catalysts; generic prefix NOT same subject ---
+        from market_intelligence import v4_events
+        ev_contract = {
+            "event_id": "ev3-c000000000000001",
+            "title": "芯片龙头 - 关于签署重大采购合同的公告",
+            "summary": "签署50亿元设备采购协议。本次合同不涉及日常关联交易或对外担保。",
+            "subject": "芯片龙头",
+            "source_tier": "tier_a_official",
+            "impact_sectors": ["SW_ELECTRONICS"],
+            "effective_status": "confirmed",
+            "actual_event_date": "2026-12-29",
+            "effective_event_date": "2026-12-29",
+            "effective_date_precision": "exact_day",
+            "evidence": [{"evidence_id": "1" * 64, "source_id": "cninfo_disclosure", "source_tier": "tier_a_official", "has_realized_cue": True, "published_at_utc": "2026-12-29T08:00:00Z"}],
+        }
+        ev_pred_a = {
+            "event_id": "ev3-c000000000000002",
+            "title": "业绩预告：甲公司净利润翻倍",
+            "summary": "半导体封测需求大增",
+            "subject": "甲公司",
+            "source_tier": "tier_a_official",
+            "impact_sectors": ["SW_ELECTRONICS"],
+            "effective_status": "confirmed",
+            "actual_event_date": "2026-12-29",
+            "effective_event_date": "2026-12-29",
+            "effective_date_precision": "exact_day",
+            "evidence": [{"evidence_id": "2" * 64, "source_id": "cninfo_disclosure", "source_tier": "tier_a_official", "has_realized_cue": True, "published_at_utc": "2026-12-29T08:05:00Z"}],
+        }
+        ev_pred_b = {
+            "event_id": "ev3-c000000000000003",
+            "title": "业绩预告：乙公司净利润翻倍",
+            "summary": "机器人伺服订单放量",
+            "subject": None,  # Even without structured subject, generic prefix "业绩预告" MUST NOT merge!
+            "source_tier": "tier_a_official",
+            "impact_sectors": ["SW_MACHINERY"],
+            "effective_status": "confirmed",
+            "actual_event_date": "2026-12-29",
+            "effective_event_date": "2026-12-29",
+            "effective_date_precision": "exact_day",
+            "evidence": [{"evidence_id": "3" * 64, "source_id": "cninfo_disclosure", "source_tier": "tier_a_official", "has_realized_cue": True, "published_at_utc": "2026-12-29T08:10:00Z"}],
+        }
+        ev_tracked_proc = {
+            "event_id": "ev3-c000000000000004",
+            "title": "星际火箭 - 关于向特定对象发行股票的审核问询函回复的提示性公告",
+            "summary": "自选重点跟踪公司融资进展",
+            "subject": "星际火箭",
+            "source_tier": "tier_a_official",
+            "impact_sectors": ["SW_DEFENSE"],
+            "effective_status": "confirmed",
+            "actual_event_date": "2026-12-29",
+            "effective_event_date": "2026-12-29",
+            "effective_date_precision": "exact_day",
+            "evidence": [{"evidence_id": "4" * 64, "source_id": "cninfo_disclosure", "source_tier": "tier_a_official", "has_realized_cue": True, "published_at_utc": "2026-12-29T08:15:00Z"}],
+        }
+        ev_sponsor_proj = {
+            "event_id": "ev3-c000000000000005",
+            "title": "星际科技 - 关于重大项目发行保荐书",
+            "summary": "向特定对象发行股票发行保荐书",
+            "subject": "星际科技",
+            "source_tier": "tier_a_official",
+            "impact_sectors": ["SW_ELECTRONICS"],
+            "effective_status": "confirmed",
+            "actual_event_date": "2026-12-29",
+            "effective_event_date": "2026-12-29",
+            "effective_date_precision": "exact_day",
+            "evidence": [{"evidence_id": "5" * 64, "source_id": "cninfo_disclosure", "source_tier": "tier_a_official", "has_realized_cue": True, "published_at_utc": "2026-12-29T08:20:00Z"}],
+        }
+        ev_res = v4_events.evaluate_events_6d_and_radar(
+            events=[ev_contract, ev_pred_a, ev_pred_b, ev_sponsor_proj],
+            trade_date="2026-12-29",
+            as_of_utc="2026-12-29T10:00:00Z",
+        )
+        cat_ids = {c["event_id"] for c in ev_res["today_catalysts"]}
+        self.assertEqual(cat_ids, {"ev3-c000000000000001", "ev3-c000000000000002", "ev3-c000000000000003"})
+        self.assertNotIn("ev3-c000000000000005", cat_ids)
+        # Tracked procedural event stays eligible in today_catalysts!
+        ev_res_trk = v4_events.evaluate_events_6d_and_radar(
+            events=[ev_tracked_proc],
+            trade_date="2026-12-29",
+            as_of_utc="2026-12-29T10:00:00Z",
+            tracked_events=[{"tracked_id": "trk_1", "title": "星际火箭", "key_variables": "星际火箭"}],
+        )
+        self.assertEqual([c["event_id"] for c in ev_res_trk["today_catalysts"]], ["ev3-c000000000000004"])
+
+        # --- P1-04: Chinese-adjacent SW_* codes MUST be blocked in both standard_brief & M3 addendum! ---
+        errs_cjk = v4_brief_guard.check_no_sensitive_leak_or_entity_misblock(
+            quick_summary="今日SW_BANK板块回落",
+            standard_brief="更正为SW_PHARMA板块",
+            verification_appendix="",
+        )
+        self.assertTrue(any("defense5_internal_sector_code_leaked" in e for e in errs_cjk))
+        with self.assertRaises(Invalid):
+            v4_brief.publish_v4_correction_addendum(
+                correction_record={
+                    "correction_id": "corr_cjk_sw_leak",
+                    "record_kind": "drill",
+                    "root_id": "snap_20261229_drill_aaa",
+                    "supersedes_id": "snap_20261229_drill_aaa",
+                    "created_at_utc": "2026-12-29T11:25:00Z",
+                    "error_reason": "测试中文紧邻行业码拦截",
+                    "affected_objects": ["snap_20261229_drill_aaa"],
+                    "evidence_changes": [mkt_ref],
+                    "corrected_summary": "更正为SW_PHARMA板块",
+                },
+                v4_data_dir=self.root / "v4_r1_bonus",
+                v3_data_dir=self.v3_dir,
+            )
+
+        # --- P1-05: run_v4_daily(collect_first=True, as_of_utc=None) crash recovery reuses checkpoint with 0 extra collect & 0 extra LLM POST, AND rejects same run_id + different trade_date BEFORE collect! ---
+        v4_p105 = self.root / "v4_p105_recover"
+        v3_p105 = self.root / "v3_p105_empty"
+        v3_p105.mkdir(parents=True, exist_ok=True)
+        collect_calls = {"n": 0}
+        llm_calls = {"n": 0}
+        with V3MarketStore(v4_p105 / "market.sqlite3", taxonomy=self.tax) as ms:
+            _ingest_market_day(
+                ms,
+                trade_date="2026-12-29",
+                received_at="2026-12-29T09:00:00Z",
+                run_id="c1",
+                bench_pct="0.50",
+                default_sector_pct="0.50",
+                sector_overrides={"SW_ELECTRONICS": {"pct_change": "2.80", "turnover_cny": "100000000000"}},
+                origin_kind="live_capture",
+                record_kind="formal",
+            )
+        orig_collect = v4_daily.collect_v4_day
+        def _fake_collect(**kwargs):
+            collect_calls["n"] += 1
+            return {"status": "OK", "trade_date": "2026-12-29", "as_of_utc": "2026-12-29T09:00:00Z" if collect_calls["n"] == 1 else "2026-12-29T09:01:00Z"}
+        def _mock_llm_transport(_req):
+            llm_calls["n"] += 1
+            if llm_calls["n"] == 1:
+                return (
+                    200,
+                    {},
+                    _make_deepseek_envelope(
+                        {
+                            "summary_bullets": ["市场整体平稳分化。", "电子涨幅居前。", "关注后续广度变化。"],
+                            "claims": [
+                                {
+                                    "claim_id": "clm_p105_1",
+                                    "kind": "fact",
+                                    "subject_id": "A_SHARE_MARKET",
+                                    "time_window": "post_close",
+                                    "statement": "当日市场保持平稳分化。",
+                                    "evidence_refs": ["M1"],
+                                    "grade": "verified_fact",
+                                    "invalidation": "若收盘数据修订则失效。",
+                                }
+                            ],
+                            "catalyst_notes": [],
+                            "high_risk_flag": False,
+                        }
+                    ),
+                )
+            return (
+                200,
+                {},
+                _make_deepseek_envelope(
+                    {
+                        "verdicts": [
+                            {
+                                "claim_id": "CLM1",
+                                "verdict": "KEEP",
+                                "reason": "事实与数据一致。",
+                                "counterargument": "样本仍较短，需持续跟踪。",
+                            }
+                        ]
+                    }
+                ),
+            )
+        try:
+            v4_daily.collect_v4_day = _fake_collect
+            with unittest.mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-dummy-p105-key-1234567890"}):
+                r1 = v4_daily.run_v4_daily(
+                    trade_date="2026-12-29",
+                    run_id="recover_same_id",
+                    as_of_utc=None,
+                    v4_data_dir=v4_p105,
+                    v3_data_dir=v3_p105,
+                    record_kind="formal",
+                    collect_first=True,
+                    allow_network=False,
+                    allow_llm=True,
+                    llm_transport=_mock_llm_transport,
+                    persist=True,
+                    publish=True,
+                )
+            self.assertEqual(collect_calls["n"], 1)
+            self.assertEqual(llm_calls["n"], 2)
+            # Simulate crash before publish_manifest.json by deleting final files while keeping review_checkpoint.json!
+            rdir = Path(r1["run_dir"])
+            for fn in ("publish_manifest.json", "review_audit.json", "quick_summary.md", "standard_brief.md", "verification_appendix.md", "snapshot.json", "eval.json"):
+                fp = rdir / fn
+                if fp.exists():
+                    fp.unlink()
+            # Retry at 09:01 with as_of_utc=None & collect_first=True -> MUST recover with 0 extra collect & 0 extra LLM POST!
+            with unittest.mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-dummy-p105-key-1234567890"}):
+                r2 = v4_daily.run_v4_daily(
+                    trade_date="2026-12-29",
+                    run_id="recover_same_id",
+                    as_of_utc=None,
+                    v4_data_dir=v4_p105,
+                    v3_data_dir=v3_p105,
+                    record_kind="formal",
+                    collect_first=True,
+                    allow_network=False,
+                    allow_llm=True,
+                    llm_transport=_mock_llm_transport,
+                    persist=True,
+                    publish=True,
+                )
+            self.assertEqual(collect_calls["n"], 1)
+            self.assertEqual(llm_calls["n"], 2)
+            self.assertEqual(r2["as_of_utc"], "2026-12-29T09:00:00.000000Z")
+            self.assertEqual(r2["publish_status"], "COMMITTED")
+            # Same run_id with DIFFERENT trade_date MUST reject BEFORE calling collect_v4_day!
+            with self.assertRaises(Invalid) as cm_id:
+                v4_daily.run_v4_daily(
+                    trade_date="2026-12-30",
+                    run_id="recover_same_id",
+                    as_of_utc=None,
+                    v4_data_dir=v4_p105,
+                    v3_data_dir=v3_p105,
+                    record_kind="formal",
+                    collect_first=True,
+                    allow_network=False,
+                    allow_llm=False,
+                    persist=True,
+                    publish=True,
+                )
+            self.assertIn("v4_saved_review_identity_mismatch", str(cm_id.exception))
+            self.assertEqual(collect_calls["n"], 1)
+            # Even if review_audit.json matches, a conflicting valid-digest review_checkpoint.json MUST be rejected BEFORE collect/replay!
+            ckpt_p = rdir / "review_checkpoint.json"
+            ckpt_obj = json.loads(ckpt_p.read_text(encoding="utf-8"))
+            ckpt_obj["as_of_utc"] = "2026-12-29T09:05:00.000000Z"
+            ckpt_obj.pop("review_digest", None)
+            from market_intelligence.models import digest as _v4_digest
+            ckpt_obj["review_digest"] = _v4_digest(ckpt_obj)
+            ckpt_p.write_text(json.dumps(ckpt_obj, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+            with self.assertRaises(Invalid) as cm_dual:
+                v4_daily.run_v4_daily(
+                    trade_date="2026-12-29",
+                    run_id="recover_same_id",
+                    as_of_utc="2026-12-29T09:00:00Z",
+                    v4_data_dir=v4_p105,
+                    v3_data_dir=v3_p105,
+                    record_kind="formal",
+                    collect_first=True,
+                    allow_network=False,
+                    allow_llm=False,
+                    persist=True,
+                    publish=True,
+                )
+            self.assertIn("v4_saved_review_identity_mismatch:review_checkpoint.json", str(cm_dual.exception))
+            self.assertEqual(collect_calls["n"], 1)
+        finally:
+            v4_daily.collect_v4_day = orig_collect
+
+        # --- P2-02: Exact 6-session delta_r5_pct dependency & isolated ancient backfill non-tainting ---
+        v3_p202 = self.root / "v3_p202_clean"
+        v4_p202 = self.root / "v4_p202_clean"
+        v3_p202.mkdir(parents=True, exist_ok=True)
+        # Seed 2026-12-08 neutral backfill + 7 contiguous clean days (12-21..25, 12-28..29) so 12-28 has real delta_r5 & pending_streak=1!
+        clean_days = ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25", "2026-12-28", "2026-12-29"]
+        with V3MarketStore(v3_p202 / "v3_market.sqlite3", taxonomy=self.tax) as ms:
+            _ingest_market_day(ms, trade_date="2026-12-08", received_at="2026-12-10T10:00:00Z", run_id="bf1208", bench_pct="0.00", default_sector_pct="0.00", origin_kind="historical_backfill", record_kind="formal")
+            for idx_d, td_c in enumerate(clean_days):
+                elec_p = "1.20" if idx_d >= 5 else "0.30"
+                _ingest_market_day(ms, trade_date=td_c, received_at=f"{td_c}T08:00:00Z", run_id=f"cl_{idx_d}", bench_pct="0.00", default_sector_pct="0.00", sector_overrides={"SW_ELECTRONICS": {"pct_change": elec_p, "turnover_cny": "100000000000"}}, origin_kind="live_capture", record_kind="formal")
+        # Confirm 12-28 truly has pending_streak == 1, and 12-29 confirms sustained_strong while staying clean point_in_time despite 12-08 backfill!
+        rep_28 = v4_daily.replay_v4_day(trade_date="2026-12-28", as_of_utc="2026-12-28T09:00:00Z", v4_data_dir=v4_p202, v3_data_dir=v3_p202, record_kind="formal", allow_backfill_replay=False, persist=False)
+        elec_28 = next(s for s in rep_28["snapshot"]["market_analysis"]["sectors"] if s["sector_code"] == "SW_ELECTRONICS")
+        self.assertEqual(elec_28["pending_streak"], 1)
+        rep_p202 = v4_daily.replay_v4_day(trade_date="2026-12-29", as_of_utc="2026-12-29T09:00:00Z", v4_data_dir=v4_p202, v3_data_dir=v3_p202, record_kind="formal", allow_backfill_replay=False, persist=False)
+        self.assertEqual(rep_p202["replay_tag"], "point_in_time")
+        self.assertTrue(rep_p202["eligible_for_forward_stats"])
+        # Separate store where 12-21 IS historical_backfill feeding 12-28's 6-session delta_r5_pct -> MUST taint 12-29!
+        v3_p202_t = self.root / "v3_p202_taint"
+        v4_p202_t = self.root / "v4_p202_taint"
+        v3_p202_t.mkdir(parents=True, exist_ok=True)
+        with V3MarketStore(v3_p202_t / "v3_market.sqlite3", taxonomy=self.tax) as ms:
+            for idx_d, td_c in enumerate(clean_days):
+                elec_p = "1.20" if idx_d >= 5 else "0.30"
+                okind = "historical_backfill" if td_c == "2026-12-21" else "live_capture"
+                rec_ts = "2026-12-22T01:00:00Z" if td_c == "2026-12-21" else f"{td_c}T08:00:00Z"
+                _ingest_market_day(ms, trade_date=td_c, received_at=rec_ts, run_id=f"tl_{idx_d}", bench_pct="0.00", default_sector_pct="0.00", sector_overrides={"SW_ELECTRONICS": {"pct_change": elec_p, "turnover_cny": "100000000000"}}, origin_kind=okind, record_kind="formal")
+        rep_tainted = v4_daily.replay_v4_day(trade_date="2026-12-29", as_of_utc="2026-12-29T09:00:00Z", v4_data_dir=v4_p202_t, v3_data_dir=v3_p202_t, record_kind="formal", allow_backfill_replay=True, persist=False)
+        self.assertEqual(rep_tainted["replay_tag"], "backfill_assisted_replay")
+        self.assertFalse(rep_tainted["eligible_for_forward_stats"])
+        self.assertTrue(any("2026-12-21" in g for g in rep_tainted["snapshot"]["coverage_gaps"]))
+
 
 if __name__ == "__main__":
     unittest.main()

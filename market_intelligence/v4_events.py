@@ -150,10 +150,111 @@ _LOW_TRANSMISSION_OVERSEAS_NOISE = (
 _V4_EXTRA_MATERIAL_RE = re.compile(
     r"(?:签署.{0,24}(?:重大|采购|订单|框架|战略).{0,8}合同|重大.{0,12}(?:采购|订单|中标|项目|投资|扩产|投产|并购|重组)|中标通知书|业绩预告|业绩快报|年度报告|半年度报告|季度报告|核心技术突破|量产|流片)"
 )
+# Wave 0.1 Product Quality Gate: V4-specific procedural/intermediary/minor corporate filing veto
+# (blocks inquiry replies, CPA/law-firm/sponsor reports, license deregistrations/renewals, routine financing filings
+# from crowding out Top 3 catalysts while retaining them in all_candidates full denominator & allowing matched_tracked!)
+_V4_PROCEDURAL_OR_MINOR_FILING_RE = re.compile(
+    r"(?:"
+    r"(?:审核)?问询函(?:的)?回复|反馈意见(?:的)?回复|问询.{0,12}提示性公告|回复.{0,12}提示性公告|"
+    r"会计师事务所|律师事务所|法律意见书|保荐(?:机构|人)|独立财务顾问|核查意见|鉴证报告|专项说明|专项报告|"
+    r"募集说明书|申报稿|发行保荐书|上市保荐书|摊薄即期回报|可行性分析报告|前次募集资金|募集资金.{0,12}(?:存放|使用|专户|三方监管|理财|现金管理|置换|补流)|"
+    r"注销.{0,14}(?:医疗器械注册证|药品注册|许可证|资质)|(?:医疗器械注册证|医疗器械生产许可证|许可证).{0,10}(?:变更|延续|续期|注销|获得受理)|"
+    r"(?:向特定对象发行|定向增发).{0,24}(?:问询|回复|修订稿|提示性公告|审核中心意见|保荐|核查|说明书|承诺)|"
+    r"(?:日常关联交易|对外担保|提供担保|使用.{0,8}闲置.{0,8}(?:资金|理财)|委托理财|股份质押|解除质押|股东减持|减持计划|减持进展|公司章程|修订.{0,8}制度|补选|换届|选举|聘任|辞职|离任|回购.{0,8}(?:进展|实施情况))"
+    r")"
+)
+_V4_CRITICAL_FILING_OVERRIDE_RE = re.compile(
+    r"(?:业绩预告|业绩快报|年度报告|半年度报告|季度报告|重大资产重组(?:预案|草案)|控制权变更|实际控制人变更|实控人变更|新药获批|获批上市|立案调查|行政处罚|终止上市|退市风险警示|破产重整)"
+)
 _TRUE_RUMOR_RE = re.compile(
     r"(?:传闻|网传|小道消息|小作文|未经证实|市场消息称|据知情人士|未核实|rumor|unconfirmed|allegedly)",
     re.IGNORECASE,
 )
+
+
+_GENERIC_TOPIC_PREFIXES: frozenset[str] = frozenset(
+    {
+        "业绩预告",
+        "业绩快报",
+        "快讯",
+        "快评",
+        "公告",
+        "研报",
+        "重磅",
+        "突发",
+        "政策",
+        "提示",
+        "通知",
+        "行业",
+        "宏观",
+        "解读",
+        "点评",
+        "追踪",
+        "更新",
+        "更正",
+        "早报",
+        "晚报",
+        "快报",
+        "关注",
+        "速递",
+        "财报",
+        "数据",
+        "消息",
+        "专题",
+        "深度",
+        "要闻",
+        "简讯",
+        "提醒",
+        "日程",
+        "预期",
+        "传闻",
+        "辟谣",
+    }
+)
+
+
+def _is_v4_procedural_or_minor_corporate_filing(title: str, summary: str = "") -> bool:
+    """Return True when a CNINFO corporate filing title is a routine procedural/intermediary/minor filing.
+
+    Strictly checks `title` (NOT `summary`) so boilerplate compliance disclaimers inside a major contract's
+    summary (e.g. '本次合同不涉及日常关联交易或对外担保') NEVER falsely veto a material catalyst!
+    """
+    _ = summary
+    if re.search(
+        r"会计师事务所|律师事务所|法律意见书|核查意见|保荐书|保荐(?:机构|人)|独立财务顾问|鉴证报告|专项说明|专项报告|募集说明书|申报稿|(?:审核)?问询函(?:的)?回复|反馈意见(?:的)?回复",
+        title,
+    ):
+        return True
+    if _V4_CRITICAL_FILING_OVERRIDE_RE.search(title) or _V4_EXTRA_MATERIAL_RE.search(title):
+        return False
+    return bool(_V4_PROCEDURAL_OR_MINOR_FILING_RE.search(title))
+
+
+def _extract_entity_subject(ev: Mapping[str, Any]) -> str:
+    """Extract normalized company/entity subject key for same-day same-subject display deduplication."""
+    raw_subj = ev.get("subject")
+    if isinstance(raw_subj, str) and raw_subj.strip():
+        cleaned_subj = re.sub(
+            r"^\s*[\[\【]\s*(?:00|30|60|68|83|87|43|92)\d{4}\s+([^\[\]\【\】]{1,24})\s*[\]\】]\s*",
+            r"\1",
+            raw_subj.strip(),
+        ).strip()
+        if cleaned_subj and cleaned_subj not in _GENERIC_TOPIC_PREFIXES:
+            return cleaned_subj.lower()
+    title = str(ev.get("title") or "").strip()
+    m_shell = re.match(r"^\s*[\[\【]\s*(?:00|30|60|68|83|87|43|92)\d{4}\s+([^\[\]\【\】]{1,24})\s*[\]\】]", title)
+    if m_shell:
+        return m_shell.group(1).strip().lower()
+    for sep in (" - ", " — "):
+        if sep in title:
+            head = title.split(sep, 1)[0].strip()
+            if (
+                2 <= len(head) <= 16
+                and head not in _GENERIC_TOPIC_PREFIXES
+                and not any(ch in head for ch in ("关于", "公告", "通知", "提示"))
+            ):
+                return head.lower()
+    return ""
 
 
 def _keyword_matches(text: str, keyword: str) -> bool:
@@ -522,11 +623,12 @@ def score_event_6d(
         calendar=calendar,
     )
 
-    # Detect routine CNINFO corporate governance noise (still retained in all_candidates denominator!)
+    # Detect routine/procedural CNINFO corporate filings (still retained in all_candidates full denominator!)
     is_pure_cninfo = bool(source_ids) and all(s == "cninfo_disclosure" for s in source_ids)
-    is_material_corp = _is_v4_material_corporate_event(title, summary)
+    is_procedural_cninfo = bool(is_pure_cninfo and _is_v4_procedural_or_minor_corporate_filing(title, summary))
+    is_material_corp = bool((not is_procedural_cninfo) and _is_v4_material_corporate_event(title, summary))
     is_routine_noise = bool(
-        is_pure_cninfo and (is_routine_corporate_governance_noise(title) or not is_material_corp)
+        is_pure_cninfo and (is_procedural_cninfo or is_routine_corporate_governance_noise(title) or not is_material_corp)
     )
 
     # 3. A: A-share relevance (0..3) with strict ASCII word boundaries (P1-12)
@@ -667,7 +769,7 @@ def score_event_6d(
         filter_reason = "no_verifiable_a_share_transmission"
     elif is_routine_noise and not matched_tracked:
         decision = "filtered_noise"
-        filter_reason = "routine_corporate_governance_noise"
+        filter_reason = "procedural_or_minor_corporate_filing" if is_procedural_cninfo else "routine_corporate_governance_noise"
     elif t_info["time_bucket"] == "LONG_TERM_CALENDAR":
         decision = "long_term_calendar"
         filter_reason = "beyond_7d_long_term_calendar"
@@ -708,6 +810,7 @@ def score_event_6d(
         "event_id": eid_str,
         "merged_event_ids": merged_ids,
         "canonical_key": str(ev.get("canonical_key") or eid_str),
+        "subject": str(ev.get("subject") or "").strip() or None,
         "title": title,
         "summary": summary,
         "source_ids": source_ids,
@@ -734,6 +837,7 @@ def score_event_6d(
             "B": b_score,
         },
         "has_verified_expectation_benchmark": has_valid_benchmark,
+        "expectation_material_deviation": benchmark_surprise,
         "bucket_score": bucket_score,
         "time_bucket": t_info["time_bucket"],
         "time_bucket_zh": t_info["time_bucket_zh"],
@@ -777,6 +881,29 @@ def evaluate_events_6d_and_radar(
         for ev in deduped
     ]
 
+    def _dedup_display_same_subject(
+        candidates: Sequence[dict[str, Any]],
+        *,
+        limit: int,
+        per_bucket: bool = False,
+    ) -> tuple[list[dict[str, Any]], set[str]]:
+        """Keep at most 1 highest-ranked representative per (entity_subject[, time_bucket]) in display slots."""
+        chosen: list[dict[str, Any]] = []
+        deduped_ids: set[str] = set()
+        seen_keys: set[tuple[str, str]] = set()
+        for item in candidates:
+            ent = _extract_entity_subject(item)
+            if ent:
+                bkey = (ent, str(item.get("time_bucket") or "")) if per_bucket else (ent, "today")
+                if bkey in seen_keys:
+                    deduped_ids.add(str(item["event_id"]))
+                    continue
+                seen_keys.add(bkey)
+            chosen.append(item)
+            if len(chosen) >= limit:
+                break
+        return chosen, deduped_ids
+
     radar_pool = [e for e in evaluated if e["decision"] == "radar_candidate" and e["time_bucket"] in TIME_BUCKET_ORDER]
     radar_pool.sort(
         key=lambda e: (
@@ -786,29 +913,40 @@ def evaluate_events_6d_and_radar(
             str(e["event_id"]),
         )
     )
-    selected_radar = radar_pool[:max_radar_items]
+    selected_radar, radar_subj_dedup_ids = _dedup_display_same_subject(
+        radar_pool, limit=max_radar_items, per_bucket=True
+    )
     selected_ids = {e["event_id"] for e in selected_radar}
     for e in evaluated:
         if e["decision"] == "radar_candidate":
             if e["event_id"] in selected_ids:
                 e["decision"] = "selected_radar"
                 e["filter_reason"] = None
+            elif e["event_id"] in radar_subj_dedup_ids:
+                e["decision"] = "radar_same_subject_deduped"
+                e["filter_reason"] = "same_subject_deduped_in_display"
             else:
                 e["decision"] = "radar_truncated_top_n"
                 e["filter_reason"] = "exceeded_max_radar_items"
 
-    # P1-11: Today's catalysts strictly require actual occurrence on trade_date OR substantive change on trade_date!
-    today_catalysts = sorted(
+    # P1-11 & Wave 0.1: Today's catalysts strictly require actual occurrence/change on trade_date, non-noise (unless matched_tracked!),
+    # C>=2, A>=1, and at most 1 representative per company entity (allowing 0..3 items — never pad with procedural filings!).
+    today_catalyst_pool = sorted(
         [
             e
             for e in evaluated
             if e["decision"] == "today_or_past_event"
             and e["is_today_material_event"] is True
+            and (not e.get("is_routine_governance_noise") or bool(e.get("matched_tracked_ids")))
             and e["scores_6d"]["C"] >= 2
             and e["scores_6d"]["A"] >= 1
         ],
         key=lambda e: (-int(e["bucket_score"]), str(e["event_id"])),
-    )[:3]
+    )
+    today_catalysts, cat_subj_dedup_ids = _dedup_display_same_subject(today_catalyst_pool, limit=3, per_bucket=False)
+    for e in evaluated:
+        if e["event_id"] in cat_subj_dedup_ids:
+            e["filter_reason"] = "same_subject_deduped_in_display"
 
     long_term = [e for e in evaluated if e["decision"] == "long_term_calendar"]
     unverified = [e for e in evaluated if e["decision"] == "unverified_queue"]

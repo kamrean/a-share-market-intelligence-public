@@ -23,8 +23,9 @@ _CITATION_TAG_RE = re.compile(r"\[([ME]\d+)\]")
 _URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 _AUTH_URL_PARAM_RE = re.compile(r"[?&](?:token|api[_-]?key|key|secret|signature|sig|auth)=", re.IGNORECASE)
 
-# Internal IDs / paths / secret patterns
+# Internal IDs / paths / secret / internal sector code patterns
 _INTERNAL_ID_RE = re.compile(r"(?:\bev3-[0-9a-f]{8,}\b|\bsnap_\d{8}_[a-z]+_[0-9a-f]{8,}\b|\b(?:ev|mkt):[A-Za-z0-9_:\-]{2,})")
+_INTERNAL_SECTOR_CODE_RE = re.compile(r"(?<![A-Za-z0-9_])SW_[A-Z0-9_]{2,}(?![A-Za-z0-9_])")
 _LOCAL_PATH_RE = re.compile(r"(?:[A-Za-z]:\\(?:Users|Windows|Program Files|AppData)[^\s\]\"']*|\b[^\s/\\]+\.sqlite3\b)", re.IGNORECASE)
 _SECRET_LITERAL_RE = re.compile(r"(?:\bsk-[A-Za-z0-9]{16,}\b|\bBearer\s+[A-Za-z0-9._\-]{16,}\b|\b(?:DEEPSEEK_API_KEY|TUSHARE_TOKEN|DATA369_API_KEY)\s*=\s*\S+)", re.IGNORECASE)
 
@@ -496,6 +497,8 @@ def check_no_sensitive_leak_or_entity_misblock(
             errors.append(f"defense5_raw_market_table_forbidden:{lname}")
         if _FORBIDDEN_LAYER2_OR_ADVISORY_RE.search(content):
             errors.append(f"defense5_layer2_or_advisory_forbidden_in_core:{lname}")
+        if _INTERNAL_SECTOR_CODE_RE.search(content):
+            errors.append(f"defense5_internal_sector_code_leaked:{lname}")
 
     # P1-06: Also forbid L1-L5, advisory, and stock codes inside model-generated free text & appendix review section!
     if _FORBIDDEN_LAYER2_OR_ADVISORY_RE.search(verification_appendix):

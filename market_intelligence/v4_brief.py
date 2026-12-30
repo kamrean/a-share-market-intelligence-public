@@ -12,6 +12,7 @@ from typing import Any, Mapping, Sequence
 
 from .models import Invalid, digest
 from .store import external_path
+from .v2_contracts import load_v2_taxonomy
 from .v3_transport import advisory_file_lock, normalize_utc_key
 from .v4_brief_guard import MAX_QUICK_SUMMARY_PROSE_CHARS, _STOCK_CODE_RE, guard_v4_brief_bundle
 from .v4_snapshot import (
@@ -542,7 +543,16 @@ def render_v4_three_layers(
             brief_sections.append("<!-- V4_ENTITY_SLOT_END -->")
             brief_sections.append("")
 
-    # Module 3 (On-Demand): 重大催化、产业链传导与公司验证 (max 3 catalysts, 7-field structure)
+    # Module 3 (On-Demand): 重大催化、产业链传导与公司验证 (max 3 catalysts, 7-field structure, Chinese sector names!)
+    sector_code_to_zh: dict[str, str] = {
+        str(s["sector_code"]): str(s["name_zh"])
+        for s in sectors
+        if s.get("sector_code") and s.get("name_zh")
+    }
+    if not sector_code_to_zh:
+        tax = load_v2_taxonomy()
+        sector_code_to_zh = {str(spec.sector_code): str(spec.name_zh) for spec in tax.sectors}
+
     if displayable_catalysts:
         rendered_modules.append("catalysts_chain_company_verify")
         brief_sections.append("## 重大催化、产业链传导与公司验证")
@@ -551,15 +561,22 @@ def render_v4_three_layers(
             tags = _format_tags(refs)
             title_clean = _sanitize_prose_text(ev["title"])
             note = catalyst_notes_by_id.get(str(ev["event_id"]))
-            bm_text = (
-                "已命中冻结预期基准并出现实质偏离"
-                if ev.get("has_verified_expectation_benchmark")
-                else "缺乏可验证一致预期基准，标记未知，不作超预期外推"
-            )
-            sectors_zh = "、".join(ev.get("impact_sectors") or []) or "跨市场/待明确"
-            mech = _sanitize_prose_text(note["impact_mechanism"]) if note else "尚待结合后续订单、价格与产能数据确认传导深度"
-            counter = _sanitize_prose_text(note["counterargument"]) if note else "若落地节奏不及预期或行业竞争加剧，传导可能受阻"
-            verify = _sanitize_prose_text(note["verification_node"]) if note else "跟踪后续官方执行细则、经营披露及板块相对强度变化"
+            if ev.get("has_verified_expectation_benchmark"):
+                if ev.get("expectation_material_deviation") is False:
+                    bm_text = "已命中冻结预期基准，但未见实质偏离（基本符合既有预期）"
+                else:
+                    bm_text = "已命中冻结预期基准并出现实质偏离"
+            else:
+                bm_text = "缺乏可验证一致预期基准，标记未知，不作超预期外推"
+            mapped_sectors = [
+                sector_code_to_zh.get(str(sc), str(sc))
+                for sc in (ev.get("impact_sectors") or [])
+                if str(sc).strip()
+            ]
+            sectors_zh = "、".join(dict.fromkeys(mapped_sectors)) or "跨市场/待明确"
+            mech = (_sanitize_prose_text(note["impact_mechanism"]) if note else "尚待结合后续订单、价格与产能数据确认传导深度").rstrip("。.;；")
+            counter = (_sanitize_prose_text(note["counterargument"]) if note else "若落地节奏不及预期或行业竞争加剧，传导可能受阻").rstrip("。.;；")
+            verify = (_sanitize_prose_text(note["verification_node"]) if note else "跟踪后续官方执行细则、经营披露及板块相对强度变化").rstrip("。.;；")
             ev_st_zh = _STATUS_LABELS_ZH.get(str(ev.get("effective_status") or ""), str(ev.get("effective_status") or "待核验"))
             brief_sections.append(f"### {title_clean} {tags}")
             brief_sections.append(f"- **事件事实**：状态={ev_st_zh}，实际/基准日={ev.get('actual_event_date') or ev.get('effective_event_date') or '待定'}。")
@@ -919,8 +936,8 @@ def publish_v4_correction_addendum(
     rk = validate_record_kind(str(correction_record["record_kind"]))
     corr_id = str(correction_record["correction_id"])
     created_at = normalize_utc_key(str(correction_record["created_at_utc"]))
-    summary = _sanitize_prose_text(str(correction_record["corrected_summary"]))
-    reason = _sanitize_prose_text(str(correction_record["error_reason"]))
+    summary = str(correction_record["corrected_summary"] or "").strip()
+    reason = str(correction_record["error_reason"] or "").strip()
 
     addendum_md = (
         "\n".join(
@@ -937,15 +954,18 @@ def publish_v4_correction_addendum(
         )
         + "\n"
     )
-    # Guard against accidental secret or local-path leakage
-    from .v4_brief_guard import check_no_sensitive_leak_or_entity_misblock
+    # Wave 0.1 P0-2: Guard M3 addendum via standard_brief channel (all secret/path/attribution/L1-L5/stock-code/SW_*
+    # defenses enforced WITHOUT falsely applying quick_summary's 320-char prose limit to full 64-hex-ID addenda!).
+    from .v4_brief_guard import _URL_RE, check_no_sensitive_leak_or_entity_misblock
 
     errs = check_no_sensitive_leak_or_entity_misblock(
-        quick_summary=addendum_md,
+        quick_summary="",
         standard_brief=addendum_md,
-        verification_appendix=addendum_md,
+        verification_appendix="",
         active_secrets=active_secrets,
     )
+    if _URL_RE.search(addendum_md):
+        errs.append("defense5_url_forbidden_in_correction_addendum")
     if errs:
         raise Invalid(f"v4_correction_addendum_guard_failed:{errs[0]}")
 
