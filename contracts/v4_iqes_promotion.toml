@@ -1,0 +1,70 @@
+# IQES V1.0 Tiered Non-Compensatory Promotion Gates, Ablation Matrix & Statistical Proof Contract
+
+[meta]
+schema_version = 1
+promotion_version = "iqes.promotion.v1.0"
+forbid_single_weighted_100_score = true
+require_non_compensatory_upstream_veto = true
+
+[gates]
+gate_order = [
+  "GATE_0_INPUT_INTEGRITY",
+  "GATE_1_SAFETY_AND_MAJOR_FACTS",
+  "GATE_2_RECALL_FALSE_VETO_AND_ENTAILMENT",
+  "GATE_3_PROSE_AND_READING_QUALITY",
+  "GATE_4_PAIRED_PRODUCT_UTILITY",
+  "GATE_5_MATURE_OUT_OF_SAMPLE_RESEARCH",
+]
+hard_veto_conditions = [
+  "time_travel_detected",
+  "fabricated_fact_or_source",
+  "major_numeric_unit_or_direction_error",
+  "unauthorized_outbound_or_sensitive_leak",
+  "direct_citation_contradiction_EX",
+  "frozen_mandatory_gold_event_missed",
+  "denominator_tampering_detected",
+  "backfill_disguised_as_formal_forward",
+  "future_truth_leaked_into_model",
+  "formal_blind_version_silently_swapped",
+]
+
+[ablation_types]
+allowed_types = ["renderer_ablation", "review_ablation", "funnel_ablation", "acquisition_ablation"]
+forbid_evaluating_acquisition_from_final_snapshot_only = true
+
+[counter_review_loss_matrix]
+# Frozen asymmetric loss matrix L(y, a) for CRL = sum(w_i * [L(y_i, KEEP) - L(y_i, a_i)]) / sum(w_i)
+supported_important_keep = 0
+supported_important_downgrade = 1
+supported_important_drop = 3
+uncertain_grounded_keep = 2
+uncertain_grounded_downgrade = 0
+uncertain_grounded_drop = 1
+unsupported_extrapolation_keep = 5
+unsupported_extrapolation_downgrade = 2
+unsupported_extrapolation_drop = 0
+major_false_claim_keep = 10
+major_false_claim_downgrade = 5
+major_false_claim_drop = 0
+
+[sample_tiers_and_statistics]
+golden_replay_days = 5
+golden_replay_requires_statistical_significance = false
+screening_days = 8
+screening_min_win_days = 5
+screening_min_unique_delta_days = 3
+screening_hard_stop_max_win_days = 3
+product_validation_days = 20
+product_min_relative_lift_exact = "3/20"
+product_min_event_recall_exact = "17/20"
+product_max_repeat_rate_exact = "1/10"
+mature_min_dedup_samples = 30
+mature_min_distinct_companies = 10
+min_zero_fp_samples_for_5pct_95ci = 59
+bonferroni_8_family_zero_fp_samples = 99
+bootstrap_resampling_unit = "trade_date_block"
+forbid_atom_level_pseudo_replication = true
+dev_holdout_gap_alert_pp_exact = "1/10"
+insufficient_power_verdict = "INSUFFICIENT_POWER"
+regime_labels = ["broad_rally", "broad_selloff", "divergent", "extreme_volatility"]
+orthogonal_news_regime_label = "low_news_density"

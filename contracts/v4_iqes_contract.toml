@@ -1,0 +1,105 @@
+# IQES V1.0 Master Contract — Peer Intelligence Quality Evaluation System for V4
+# Strictly decoupled observer: zero dependency from V4 Intelligence Core, zero edits to frozen V1/V2/V3/V4 contracts.
+
+[meta]
+schema_version = 1
+contract_version = "iqes.v1.0"
+v4_contract_path = "contracts/v4_contract.toml"
+v3_contract_path = "contracts/v3_extension.toml"
+v2_contract_path = "contracts/v2_global_contract.toml"
+v2_taxonomy_path = "contracts/v2_sector_taxonomy.toml"
+baseline_commit = "a2679e6"
+metrics_contract_path = "contracts/v4_iqes_metrics.toml"
+materiality_contract_path = "contracts/v4_iqes_materiality.toml"
+sampling_contract_path = "contracts/v4_iqes_sampling.toml"
+judges_contract_path = "contracts/v4_iqes_judges.toml"
+promotion_contract_path = "contracts/v4_iqes_promotion.toml"
+
+[isolation_red_lines]
+core_zero_dependency_on_iqes = true
+iqes_readonly_consumption_only = true
+forbid_mutating_source_runs_or_dbs = true
+forbid_layer2_reading = true
+forbid_early_unblinding = true
+forbid_auto_modifying_production_rules = true
+forbid_hindsight_gold_backfilling = true
+forbid_implicit_network_in_evaluation = true
+require_independent_gold_truth = true
+allow_online_external_judges_default = false
+require_versioned_approval_for_mode_c = true
+
+[quality_defenses]
+defense_ids = ["IQ-G1", "IQ-G2", "IQ-G3", "IQ-G4", "IQ-G5"]
+iq_g1_name = "independent_truth_and_full_denominator"
+iq_g2_name = "materiality_delta_and_honest_abstention"
+iq_g3_name = "semantic_entailment_expectation_and_causality"
+iq_g4_name = "counter_review_lift_and_judge_integrity"
+iq_g5_name = "post_hoc_realization_utility_and_statistical_rigor"
+
+[populations_and_splits]
+separated_populations = ["U_t", "G_t", "C_t", "D_t", "O_t_h"]
+forbid_population_substitution = true
+corpus_splits = ["regression", "dev", "sealed_holdout", "prospective"]
+split_leakage_group_keys = ["trade_date", "event_chain_id", "company_key", "policy_theme_key"]
+wave0_1_golden_5d_split = "regression"
+forbid_wave0_1_5d_as_out_of_sample = true
+
+[forward_eligibility]
+required_record_kind = "formal"
+required_replay_tag = "point_in_time"
+require_eligible_for_forward_stats = true
+require_manifest_status_committed = true
+required_published_artifacts = [
+  "quick_summary.md",
+  "standard_brief.md",
+  "verification_appendix.md",
+  "snapshot.json",
+  "review_audit.json",
+  "eval.json",
+]
+excluded_record_kinds_from_forward_stats = ["shadow", "replay", "drill"]
+
+[storage]
+external_subdir = "iqes"
+sqlite_filename = "iqes.sqlite3"
+lock_filename = ".iqes.lock"
+max_db_bytes = 268435456
+page_size_bytes = 4096
+require_wal_mode = true
+require_foreign_keys = true
+require_strict_tables = true
+required_table_count = 23
+required_tables = [
+  "iq_runs",
+  "iq_artifacts",
+  "iq_gold_sets",
+  "iq_gold_events",
+  "iq_gold_labels",
+  "iq_candidates",
+  "iq_funnel_steps",
+  "iq_atoms",
+  "iq_spans",
+  "iq_atom_evidence",
+  "iq_event_matches",
+  "iq_samples",
+  "iq_review_pairs",
+  "iq_judge_tasks",
+  "iq_judge_votes",
+  "iq_adjudications",
+  "iq_outcomes",
+  "iq_market_outcomes",
+  "iq_failure_causes",
+  "iq_metric_results",
+  "iq_blind_links",
+  "iq_promotion_decisions",
+  "iq_seals",
+]
+append_only_seal_chain = true
+genesis_seal_hash = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[certification_and_meta_tests]
+certification_levels = ["IQES_ENGINEERING_VERIFIED", "IQES_MEASUREMENT_VALIDATED"]
+meta_test_ids = ["MQ01", "MQ02", "MQ03", "MQ04", "MQ05", "MQ06", "MQ07", "MQ08", "MQ09", "MQ10", "MQ11", "MQ12"]
+phase_a_meta_tests = ["MQ01", "MQ02", "MQ08", "MQ12"]
+phase_b_meta_tests = ["MQ03", "MQ04", "MQ05", "MQ06"]
+phase_c_and_mature_meta_tests = ["MQ07", "MQ09", "MQ10", "MQ11"]
