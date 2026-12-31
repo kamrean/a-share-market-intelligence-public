@@ -90,6 +90,9 @@ _DOMESTIC_OFFICIAL_SOURCES = frozenset(
     {"cninfo_disclosure", "pbc_official", "ndrc_official", "miit_official", "mof_official", "nea_official", "gov_cn"}
 )
 _CROSS_BORDER_OFFICIAL_SOURCES = frozenset({"fed_press", "bls_macro", "hkex_news", "nvidia_ir"})
+_INDEPENDENT_NON_CNINFO_OFFICIAL_SOURCES = (_DOMESTIC_OFFICIAL_SOURCES | _CROSS_BORDER_OFFICIAL_SOURCES) - {
+    "cninfo_disclosure"
+}
 _MACRO_BROAD_KEYWORDS = (
     "降准",
     "降息",
@@ -166,6 +169,42 @@ _V4_PROCEDURAL_OR_MINOR_FILING_RE = re.compile(
 _V4_CRITICAL_FILING_OVERRIDE_RE = re.compile(
     r"(?:业绩预告|业绩快报|年度报告|半年度报告|季度报告|重大资产重组(?:预案|草案)|控制权变更|实际控制人变更|实控人变更|新药获批|获批上市|立案调查|行政处罚|终止上市|退市风险警示|破产重整)"
 )
+# Wave 0.2-B (A15): Procedural titles embedding affirmative severe operating shocks (e.g. halt of sole/core product line, debt default)
+# MUST NOT be falsely vetoed as routine procedural filings, while negated clauses ("不涉及/未发生/未停产/未被列入") MUST stay filtered!
+_V4_SEVERE_SHOCK_CORE_RE = re.compile(
+    r"(?:"
+    r"(?:唯一|核心|主要|全部|全面).{0,10}(?:产品|产线|生产线|工厂|基地|业务).{0,8}(?:停产|停工|停摆|瘫痪|关停|终止生产)|"
+    r"(?:全面|全线)停产|主要产品停产|唯一产品停产|"
+    r"(?:重大|债券|债务|票据|融资).{0,6}(?:违约|逾期|未能清偿)|"
+    r"列入.{0,8}(?:实体清单|制裁清单)|出口管制制裁|"
+    r"吊销.{0,10}(?:生产|经营|药品|医疗器械)许可证|"
+    r"重大(?:安全|生产|环保)事故.{0,8}(?:停产|停工)"
+    r")"
+)
+_V4_NEGATION_PREFIX_RE = re.compile(
+    r"(?:(?:不涉及|未涉及|没有涉及|无涉及|未发生|不存在|并未|并无|绝无|尚未|没有|未被|未导致|未造成|不曾|未曾|并非|否认|澄清.{0,10}(?:无|未|不)|无(?:任何)?(?:重大)?|不构成|未出现)|(?:不|未|无|没|非)$)"
+)
+_V4_NEGATION_INTERNAL_RE = re.compile(
+    r"(?:不涉及|未涉及|没有涉及|无涉及|未发生|不存在|并未|并无|绝无|尚未|没有|未被|未导致|未造成|不曾|未曾|未停产|未停工|未违约|未逾期|不构成|未出现|并非|未(?!能清偿)|无(?:任何)?(?:停产|停工|违约|逾期|列入)|不(?!能清偿)(?:涉及|构成|停产|停工|违约|逾期|存在|发生|影响))"
+)
+_V4_CLAUSE_SPLIT_RE = re.compile(r"[，,；;。！？!?\(\)（）【】\[\]暨：:\s]+")
+
+
+def _has_affirmative_severe_operating_shock(title: str) -> bool:
+    """Return True ONLY when title contains an affirmative (non-negated) severe operating shock clause (A15)."""
+    for clause in _V4_CLAUSE_SPLIT_RE.split(title):
+        cl = clause.strip()
+        if not cl:
+            continue
+        for m in _V4_SEVERE_SHOCK_CORE_RE.finditer(cl):
+            prefix = cl[: m.start()]
+            matched = m.group(0)
+            if _V4_NEGATION_PREFIX_RE.search(prefix):
+                continue
+            if _V4_NEGATION_INTERNAL_RE.search(matched):
+                continue
+            return True
+    return False
 _TRUE_RUMOR_RE = re.compile(
     r"(?:传闻|网传|小道消息|小作文|未经证实|市场消息称|据知情人士|未核实|rumor|unconfirmed|allegedly)",
     re.IGNORECASE,
@@ -214,12 +253,15 @@ _GENERIC_TOPIC_PREFIXES: frozenset[str] = frozenset(
 
 
 def _is_v4_procedural_or_minor_corporate_filing(title: str, summary: str = "") -> bool:
-    """Return True when a CNINFO corporate filing title is a routine procedural/intermediary/minor filing.
+    """Return True when a corporate filing title is a routine procedural/intermediary/minor filing.
 
     Strictly checks `title` (NOT `summary`) so boilerplate compliance disclaimers inside a major contract's
     summary (e.g. '本次合同不涉及日常关联交易或对外担保') NEVER falsely veto a material catalyst!
+    Severe operating shocks in `title` (A15: e.g. sole/core product halt, debt default) ALWAYS override procedural words.
     """
     _ = summary
+    if _has_affirmative_severe_operating_shock(title):
+        return False
     if re.search(
         r"会计师事务所|律师事务所|法律意见书|核查意见|保荐书|保荐(?:机构|人)|独立财务顾问|鉴证报告|专项说明|专项报告|募集说明书|申报稿|(?:审核)?问询函(?:的)?回复|反馈意见(?:的)?回复",
         title,
@@ -269,6 +311,8 @@ def _any_keyword_matches(text: str, keywords: Sequence[str]) -> bool:
 
 
 def _is_v4_material_corporate_event(title: str, summary: str = "") -> bool:
+    if _has_affirmative_severe_operating_shock(title):
+        return True
     if is_material_corporate_event_title(title):
         return True
     return bool(_V4_EXTRA_MATERIAL_RE.search(f"{title} {summary}"))
@@ -516,48 +560,139 @@ def _match_tracked_events(
     return hits
 
 
+def _extract_event_first_public_utc(ev: Mapping[str, Any]) -> str | None:
+    """Extract earliest valid UTC first-publication timestamp across explicit first_public fields & evidence rows (P1-Q02).
+
+    NEVER falls back to latest_published_at_utc; explicit earlier first_public_at_utc ALWAYS bounds later reprints!
+    """
+    candidates: list[str] = []
+    for explicit_key in ("first_public_at_utc", "first_published_at_utc"):
+        raw = ev.get(explicit_key)
+        if type(raw) is str and raw.strip():
+            try:
+                candidates.append(normalize_utc_key(raw))
+            except Invalid:
+                continue
+    for row in ev.get("evidence") or []:
+        if not isinstance(row, Mapping):
+            continue
+        pub_raw = row.get("published_at_utc")
+        if type(pub_raw) is str and pub_raw.strip():
+            try:
+                candidates.append(normalize_utc_key(pub_raw))
+            except Invalid:
+                continue
+    if candidates:
+        return min(candidates)
+    return None
+
+
+def _inspect_expectation_benchmark(
+    bm_entry: Mapping[str, Any] | None,
+    *,
+    ev: Mapping[str, Any],
+    as_of_utc: str | None,
+) -> dict[str, Any]:
+    """Validate expectation benchmark with strict P1-Q02 pre-public freezing (frozen_at_utc < first_public_at_utc)."""
+    first_pub_utc = _extract_event_first_public_utc(ev)
+    out: dict[str, Any] = {
+        "valid": False,
+        "material_deviation": False,
+        "benchmark_type": None,
+        "raw_benchmark_type": None,
+        "frozen_at_utc": None,
+        "first_public_at_utc": first_pub_utc,
+        "reject_reason": None,
+    }
+    if bm_entry is None or not isinstance(bm_entry, Mapping):
+        return out
+    bm_type = str(bm_entry.get("benchmark_type") or "")
+    out["raw_benchmark_type"] = bm_type or None
+    if bm_type not in ALLOWED_EXPECTATION_BENCHMARK_TYPES:
+        out["reject_reason"] = "invalid_benchmark_type"
+        return out
+    if bm_entry.get("verified") is not True:
+        out["reject_reason"] = "benchmark_not_verified"
+        return out
+    source_ref = bm_entry.get("source_ref") or bm_entry.get("evidence_ref")
+    if type(source_ref) is not str or not source_ref.strip():
+        out["reject_reason"] = "missing_benchmark_source_ref"
+        return out
+    frozen_raw = bm_entry.get("frozen_at_utc")
+    if type(frozen_raw) is not str or not frozen_raw.strip():
+        out["reject_reason"] = "missing_benchmark_frozen_at_utc"
+        return out
+    try:
+        frozen_utc = normalize_utc_key(frozen_raw)
+    except Invalid:
+        out["reject_reason"] = "invalid_benchmark_frozen_at_utc"
+        return out
+    out["frozen_at_utc"] = frozen_utc
+    if as_of_utc is not None and frozen_utc > normalize_utc_key(as_of_utc):
+        out["reject_reason"] = "benchmark_frozen_after_as_of_utc"
+        return out
+    # P1-Q02 hard rule: missing first_public_at_utc fails closed; benchmark MUST be frozen STRICTLY BEFORE first public!
+    if first_pub_utc is None:
+        out["reject_reason"] = "missing_event_first_public_utc"
+        return out
+    if frozen_utc >= first_pub_utc:
+        out["reject_reason"] = "benchmark_frozen_at_or_after_event_first_public"
+        return out
+    # Optional explicit frozen_before_event_utc field must also satisfy strict pre-public ordering when present
+    if "frozen_before_event_utc" in bm_entry and bm_entry.get("frozen_before_event_utc") is not None:
+        fbe_raw = bm_entry.get("frozen_before_event_utc")
+        if type(fbe_raw) is not str or not fbe_raw.strip():
+            out["reject_reason"] = "invalid_frozen_before_event_utc"
+            return out
+        try:
+            fbe_utc = normalize_utc_key(fbe_raw)
+        except Invalid:
+            out["reject_reason"] = "invalid_frozen_before_event_utc"
+            return out
+        if fbe_utc > first_pub_utc or frozen_utc >= fbe_utc:
+            out["reject_reason"] = "benchmark_frozen_before_event_utc_violation"
+            return out
+
+    # P1-13: If event carries explicit subject / report_period, benchmark MUST supply matching subject / report_period!
+    ev_subj = (ev.get("subject") or "").strip() if isinstance(ev.get("subject"), str) else ""
+    bm_subj = (bm_entry.get("subject") or "").strip() if isinstance(bm_entry.get("subject"), str) else ""
+    if ev_subj:
+        if not bm_subj or bm_subj.lower() != ev_subj.lower():
+            out["reject_reason"] = "benchmark_subject_mismatch"
+            return out
+    elif bm_subj:
+        out["reject_reason"] = "benchmark_unexpected_subject"
+        return out
+
+    ev_rep = (ev.get("report_period") or "").strip() if isinstance(ev.get("report_period"), str) else ""
+    bm_rep = (bm_entry.get("report_period") or "").strip() if isinstance(bm_entry.get("report_period"), str) else ""
+    if ev_rep:
+        if not bm_rep or bm_rep.lower() != ev_rep.lower():
+            out["reject_reason"] = "benchmark_report_period_mismatch"
+            return out
+    elif bm_rep:
+        out["reject_reason"] = "benchmark_unexpected_report_period"
+        return out
+
+    raw_dev = bm_entry.get("material_deviation", False)
+    if type(raw_dev) is not bool:
+        out["reject_reason"] = "invalid_material_deviation_type"
+        return out
+    out["valid"] = True
+    out["benchmark_type"] = bm_type
+    out["material_deviation"] = raw_dev
+    return out
+
+
 def _validate_expectation_benchmark(
     bm_entry: Mapping[str, Any] | None,
     *,
     ev: Mapping[str, Any],
     as_of_utc: str | None,
 ) -> tuple[bool, bool]:
-    """Validate an expectation benchmark entry (P1-13): verified=True, frozen_at_utc<=as_of_utc, traceable ref, subject/period match."""
-    if bm_entry is None or not isinstance(bm_entry, Mapping):
-        return False, False
-    if str(bm_entry.get("benchmark_type") or "") not in ALLOWED_EXPECTATION_BENCHMARK_TYPES:
-        return False, False
-    if bm_entry.get("verified") is not True:
-        return False, False
-    source_ref = bm_entry.get("source_ref") or bm_entry.get("evidence_ref")
-    if type(source_ref) is not str or not source_ref.strip():
-        return False, False
-    frozen_raw = bm_entry.get("frozen_at_utc")
-    if type(frozen_raw) is not str or not frozen_raw.strip():
-        return False, False
-    try:
-        frozen_utc = normalize_utc_key(frozen_raw)
-    except Invalid:
-        return False, False
-    if as_of_utc is not None and frozen_utc > normalize_utc_key(as_of_utc):
-        return False, False
-    # P1-13: If event carries explicit subject / report_period, benchmark MUST supply matching subject / report_period!
-    ev_subj = (ev.get("subject") or "").strip() if isinstance(ev.get("subject"), str) else ""
-    bm_subj = (bm_entry.get("subject") or "").strip() if isinstance(bm_entry.get("subject"), str) else ""
-    if ev_subj:
-        if not bm_subj or bm_subj.lower() != ev_subj.lower():
-            return False, False
-    elif bm_subj:
-        return False, False
-
-    ev_rep = (ev.get("report_period") or "").strip() if isinstance(ev.get("report_period"), str) else ""
-    bm_rep = (bm_entry.get("report_period") or "").strip() if isinstance(bm_entry.get("report_period"), str) else ""
-    if ev_rep:
-        if not bm_rep or bm_rep.lower() != ev_rep.lower():
-            return False, False
-    elif bm_rep:
-        return False, False
-    return True, bool(bm_entry.get("material_deviation") is True)
+    """Validate an expectation benchmark entry (P1-13 & P1-Q02): strict frozen_at_utc < event_first_public_utc."""
+    info = _inspect_expectation_benchmark(bm_entry, ev=ev, as_of_utc=as_of_utc)
+    return bool(info["valid"]), bool(info["material_deviation"])
 
 
 def score_event_6d(
@@ -623,12 +758,28 @@ def score_event_6d(
         calendar=calendar,
     )
 
-    # Detect routine/procedural CNINFO corporate filings (still retained in all_candidates full denominator!)
-    is_pure_cninfo = bool(source_ids) and all(s == "cninfo_disclosure" for s in source_ids)
-    is_procedural_cninfo = bool(is_pure_cninfo and _is_v4_procedural_or_minor_corporate_filing(title, summary))
-    is_material_corp = bool((not is_procedural_cninfo) and _is_v4_material_corporate_event(title, summary))
+    # Detect routine/procedural corporate filings (retained in all_candidates full denominator!).
+    # P1-Q03 fix: Tier B fast-news reprints merged onto a CNINFO procedural/routine filing MUST NOT resurrect it!
+    # Only an independent non-CNINFO official source (e.g. PBOC/NDRC/MIIT/Fed/HKEX) or severe operating shock (A15) overrides.
+    has_cninfo = "cninfo_disclosure" in source_ids
+    has_independent_official = any(s in _INDEPENDENT_NON_CNINFO_OFFICIAL_SOURCES for s in source_ids)
+    is_cninfo_dominated = bool(has_cninfo and not has_independent_official)
+    is_severe_operating_shock = _has_affirmative_severe_operating_shock(title)
+    title_is_procedural = _is_v4_procedural_or_minor_corporate_filing(title, summary)
+    is_procedural_cninfo = bool(
+        (is_cninfo_dominated and title_is_procedural)
+        or (not has_independent_official and title_is_procedural)
+    )
+    is_material_corp = bool(is_severe_operating_shock or ((not is_procedural_cninfo) and _is_v4_material_corporate_event(title, summary)))
     is_routine_noise = bool(
-        is_pure_cninfo and (is_procedural_cninfo or is_routine_corporate_governance_noise(title) or not is_material_corp)
+        not is_severe_operating_shock
+        and (
+            (is_cninfo_dominated and (is_procedural_cninfo or is_routine_corporate_governance_noise(title) or not is_material_corp))
+            or (
+                not has_independent_official
+                and (is_procedural_cninfo or is_routine_corporate_governance_noise(title))
+            )
+        )
     )
 
     # 3. A: A-share relevance (0..3) with strict ASCII word boundaries (P1-12)
@@ -657,9 +808,11 @@ def score_event_6d(
     else:
         a_score = 1 if sectors else 0
 
-    # 4. N: New information vs frozen expectation benchmark (0..3) — P1-13 & P1-14
+    # 4. N: New information vs frozen expectation benchmark (0..3) — P1-13, P1-14 & P1-Q02
     bm_entry = (expectation_benchmarks or {}).get(str(ev["event_id"]))
-    has_valid_benchmark, benchmark_surprise = _validate_expectation_benchmark(bm_entry, ev=ev, as_of_utc=as_of_utc)
+    bm_info = _inspect_expectation_benchmark(bm_entry, ev=ev, as_of_utc=as_of_utc)
+    has_valid_benchmark = bool(bm_info["valid"])
+    benchmark_surprise = bool(bm_info["material_deviation"])
 
     prior_map = prior_events_by_id or {}
     eid_str = str(ev["event_id"])
@@ -838,6 +991,10 @@ def score_event_6d(
         },
         "has_verified_expectation_benchmark": has_valid_benchmark,
         "expectation_material_deviation": benchmark_surprise,
+        "first_public_at_utc": bm_info["first_public_at_utc"],
+        "expectation_benchmark_type": bm_info["benchmark_type"],
+        "expectation_benchmark_frozen_at_utc": bm_info["frozen_at_utc"],
+        "expectation_benchmark_reject_reason": bm_info["reject_reason"],
         "bucket_score": bucket_score,
         "time_bucket": t_info["time_bucket"],
         "time_bucket_zh": t_info["time_bucket_zh"],
